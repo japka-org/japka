@@ -1,5 +1,9 @@
 @import "@fontsource-variable/geist";
 @import "@fontsource/ibm-plex-mono/latin-400.css";
+/* Compile the shared button utilities without resetting Starlight typography. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "../components/ui/button.tsx";
 :root {
   --sl-font: "Geist Variable", system-ui, sans-serif;
   --sl-font-mono: "IBM Plex Mono", monospace;

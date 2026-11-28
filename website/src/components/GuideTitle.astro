@@ -1,0 +1,112 @@
+---
+import { Button, buttonVariants } from "./ui/button";
+import PageTitle from "@astrojs/starlight/components/PageTitle.astro";
+import { Copy, MessageSquare } from "lucide-react";
+import {
+  address,
+  base,
+  guides,
+  guidePath,
+  markdownPath,
+} from "../../scripts/project.mjs";
+const entry = Astro.locals.starlightRoute;
+const guide = guides.find(([name]) => guidePath(name) === entry.id + "/");
+const raw = guide && new URL(base + markdownPath(guide[0]), address).href;
+const prompt =
+  guide &&
+  `Read ${raw} and help me apply it to this project. ${guide[2]} Follow ${new URL(base + "AGENTS.md", address).href} and ask for approval before deployment.`;
+---
+
+<PageTitle />
+{
+  guide && (
+    <div class="guide-tools" data-prompt={prompt} data-pagefind-ignore>
+      <a
+        class={buttonVariants({ variant: "outline", size: "sm" })}
+        href={base + markdownPath(guide[0])}
+        data-markdown
+      >
+        <Copy size={15} /> <span>View Markdown</span>
+      </a>
+      <Button type="button" variant="outline" size="sm" data-copy-prompt hidden>
+        <MessageSquare size={15} /> Copy agent prompt
+      </Button>
+      <span role="status" aria-live="polite" />
+    </div>
+  )
+}
+<script>
+  for (const tools of document.querySelectorAll<HTMLElement>(".guide-tools")) {
+    const markdown = tools.querySelector<HTMLAnchorElement>("[data-markdown]")!;
+    const prompt =
+      tools.querySelector<HTMLButtonElement>("[data-copy-prompt]")!;
+    const status = tools.querySelector<HTMLElement>('[role="status"]')!;
+    async function fetchMarkdown() {
+      const response = await fetch(markdown.href);
+      if (!response.ok) throw new Error("Guide unavailable");
+      return response.text();
+    }
+    markdown.querySelector("span")!.textContent = "Copy as Markdown";
+    prompt.hidden = false;
+    markdown.addEventListener("click", async (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+        return;
+      event.preventDefault();
+      try {
+        if (typeof ClipboardItem === "function" && navigator.clipboard.write) {
+          // Safari requires the clipboard write to start during the click event.
+          const text = fetchMarkdown().then(
+            (value) => new Blob([value], { type: "text/plain" }),
+          );
+          await navigator.clipboard.write([
+            new ClipboardItem({ "text/plain": text }),
+          ]);
+        } else {
+          await navigator.clipboard.writeText(await fetchMarkdown());
+        }
+        status.textContent = "Markdown copied.";
+      } catch {
+        location.assign(markdown.href);
+      }
+    });
+    prompt.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(tools.dataset.prompt!);
+        status.textContent = "Agent prompt copied.";
+      } catch {
+        status.textContent = tools.dataset.prompt!;
+      }
+    });
+  }
+</script>
+<style>
+  .guide-tools {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+    margin-top: 0.85rem;
+    font-size: var(--sl-text-sm);
+  }
+  .guide-tools :global(:is(a, button)) {
+    border: 1px solid var(--sl-color-gray-5);
+    color: var(--sl-color-accent-high);
+    font-family: inherit;
+    background: var(--sl-color-bg);
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .guide-tools :global(:is(a, button):hover) {
+    background: var(--sl-color-accent-low);
+  }
+  .guide-tools :global(:focus-visible) {
+    outline: 2px solid var(--sl-color-accent-high);
+    outline-offset: 2px;
+  }
+  .guide-tools :global([hidden]) {
+    display: none;
+  }
+  .guide-tools [role="status"] {
+    overflow-wrap: anywhere;
+  }
+</style>

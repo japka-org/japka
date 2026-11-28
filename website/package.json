@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
+    "postbuild": "node scripts/sitemap-alias.mjs",
     "preview": "astro preview",
     "check:links": "python3 scripts/check-site.py"
   },

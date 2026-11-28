@@ -9,11 +9,10 @@ Japka serves static websites, forwards HTTP requests to your applications, and b
 Let your AI help you set up and configure Japka. Copy this prompt into your AI assistant.
 
 ```text
-Help me set up Japka, a Rust web server that serves static files, forwards
-requests to applications, and balances traffic across backends.
-Use the setup and configuration instructions in the project’s AGENTS.md.
-https://github.com/japka-rs/japka/blob/main/AGENTS.md
+Help me set up Japka. Follow https://japka.org/AGENTS.md and use https://japka.org/llms.txt to find the relevant guides. Inspect this repo and ask what it should serve. Draft the setup, run japka config test, and use japka config plan for changes to an existing file. Show me a request to verify it. Wait for my approval before applying changes or starting Japka.
 ```
+
+Agents can fetch the [operator instructions](https://japka.org/AGENTS.md) and the [Markdown guide index](https://japka.org/llms.txt) directly.
 
 | Where are you running Japka? | Start here |
 | --- | --- |

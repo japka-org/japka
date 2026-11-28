@@ -1,5 +1,6 @@
 ---
 import source from "../../public/generated/routing-1.svg?raw";
+import { Label } from "./ui/label";
 import { Network } from "lucide-react";
 import { base } from "../../scripts/project.mjs";
 const svg = source.replace(/<style>[\s\S]*?<\/style>/, "");
@@ -18,13 +19,28 @@ const svg = source.replace(/<style>[\s\S]*?<\/style>/, "");
   <fieldset class="trace">
     <legend class="sr-only">Highlight an example request</legend>
     <span aria-hidden="true">Trace a request</span>
-    <label>
+    <Label>
       <input type="radio" name="trace" value="static" checked />
       <code>GET /</code>
-    </label>
-    <label>
+    </Label>
+    <Label>
       <input type="radio" name="trace" value="api" />
       <code>GET /api/items</code>
-    </label>
+    </Label>
   </fieldset>
+  <span class="sr-only" role="status" aria-live="polite"
+    >GET / serves a file from disk.</span
+  >
 </figure>
+<script>
+  const diagram = document.querySelector(".schematic");
+  diagram?.addEventListener("change", (event) => {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    const status = diagram.querySelector('[role="status"]');
+    if (status)
+      status.textContent =
+        event.target.value === "api"
+          ? "GET /api/items goes through the upstream pool to an API backend."
+          : "GET / serves a file from disk.";
+  });
+</script>

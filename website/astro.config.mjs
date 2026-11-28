@@ -26,8 +26,10 @@ export default defineConfig({
       name: "japka-guides",
       hooks: {
         "astro:config:setup": async ({ addWatchFile }) => {
+          addWatchFile(new URL("../AGENTS.md", import.meta.url));
           for (const [name] of guides)
             addWatchFile(new URL(`../docs/${name}.md`, import.meta.url));
+          addWatchFile(new URL("../docs/config.schema.json", import.meta.url));
           await prepareSite();
         },
       },
@@ -35,11 +37,21 @@ export default defineConfig({
     react(),
     starlight({
       title: "Japka",
+      components: { PageTitle: "./src/components/GuideTitle.astro" },
       favicon: "/generated/favicon.png",
       logo: { src: "../public/brand/japka-icon.png", alt: "" },
       social: [{ icon: "github", label: "GitHub", href: repository }],
       customCss: ["./src/styles/guides.css"],
       head: [
+        {
+          tag: "link",
+          attrs: {
+            rel: "describedby",
+            type: "text/plain",
+            title: "Agent documentation index",
+            href: base + "llms.txt",
+          },
+        },
         {
           tag: "meta",
           attrs: {

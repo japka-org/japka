@@ -12,6 +12,8 @@ The agent prepares a candidate file. A trusted job validates it and saves a plan
 | `japka config test` | Deployment preflight. Exit 1 indicates invalid inputs. Type and route validation errors can include a Serde-style `diagnostics[].path`, such as `routes[0].upstreams[1]`. |
 | `japka config plan BASE CANDIDATE --json` | A validated comparison using the same startup environment. Exit 0 produces a version 1 plan. Exit 1 includes diagnostics. The command runs without binding listeners or sending probes. |
 
+The [configuration file schema](config.schema.json) describes the fields accepted by this revision. For an installed release, use its own `japka config schema`.
+
 Run show, test and plan with the service’s binary, working directory, environment, and mounts. Show and plan read the specified inputs from disk. The service logs its accepted file digest separately. Discovery works offline and with an invalid deployment environment. The schema describes file structure. Preflight also opens site directories and checks certificate pairs, upstream definitions and listener addresses.
 
 For the three HTTP pool settings, the environment catalog’s `file_field` identifies the reloadable alternative. `config show` includes each effective value and source in `effective.proxy`. A plan lists old and new values and sources in `proxy.changes`, including a change from an inherited value to the same value pinned in the file. [Balancing and health-check fields](routing.md#reloadable-http-pool-settings)

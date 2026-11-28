@@ -4,6 +4,7 @@ import "@fontsource/instrument-serif/latin-400-italic.css";
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "../styles/landing.css";
 import {
+  ArrowUpRight,
   BookOpen,
   Box,
   FileCode2,
@@ -13,11 +14,25 @@ import {
   Tag,
   Terminal,
 } from "lucide-react";
+import { badgeVariants } from "../components/ui/badge";
+import { Card, CardDescription, CardTitle } from "../components/ui/card";
 import { buttonVariants } from "../components/ui/button";
 import Install from "../components/Install";
 import RequestFlow from "../components/RequestFlow.astro";
+import overview from "../../../docs/README.md?raw";
 import manifest from "../../../Cargo.toml?raw";
-import { base, imageAlt, repository } from "../../scripts/project.mjs";
+import {
+  base,
+  imageAlt,
+  localizeAgentLinks,
+  repository,
+} from "../../scripts/project.mjs";
+const prompt = overview.match(/^```text\n([\s\S]*?)\n```$/m)?.[1];
+if (!prompt) throw new Error("Missing agent setup prompt in docs/README.md");
+const sectionLink = buttonVariants({
+  variant: "link",
+  className: "inline-link h-auto p-0",
+});
 const brand = base + "generated/wordmark.webp";
 const version = manifest.match(/^version = "([^"]+)"/m)![1];
 const docs = base + "docs/";
@@ -67,6 +82,12 @@ const guides = [
     <meta name="description" content={description} />
     <meta name="theme-color" content="#f7f6ed" />
     <link rel="canonical" href={canonical} />
+    <link
+      rel="describedby"
+      type="text/plain"
+      title="Agent documentation index"
+      href={base + "llms.txt"}
+    />
     <link rel="icon" href={base + "generated/favicon.png"} />
     <meta property="og:type" content="website" />
     <meta property="og:url" content={canonical} />
@@ -79,9 +100,7 @@ const guides = [
     <meta name="twitter:card" content="summary_large_image" />
   </head>
   <body>
-    <a class="skip" href="#content">
-      Skip to content
-    </a>
+    <a class="skip" href="#content"> Skip to content </a>
     <header class="mast">
       <div class="frame nav">
         <a href={base} aria-label="Japka home">
@@ -94,11 +113,16 @@ const guides = [
           />
         </a>
         <nav aria-label="Main">
-          <a class="quick-nav" href="#quickstart">
-            Quickstart
-          </a>
+          <a class="quick-nav" href="#quickstart"> Quickstart </a>
           <a href={docs}>Documentation</a>
-          <a class="repo" href={repository}>
+          <a
+            class={buttonVariants({
+              variant: "outline",
+              size: "sm",
+              className: "repo",
+            })}
+            href={repository}
+          >
             <svg
               aria-hidden="true"
               width="17"
@@ -106,7 +130,9 @@ const guides = [
               viewBox="0 0 16 16"
               fill="currentColor"
             >
-              <path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.39v-1.49c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.88 2.34.67.07-.52.28-.88.51-1.08-1.78-.2-3.64-.89-3.64-3.96 0-.88.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.7 7.7 0 0 1 8 3.72c.68 0 1.36.09 2 .27 1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.08-1.87 3.75-3.65 3.95.29.25.54.74.54 1.5v2.31c0 .22.15.46.55.38A8 8 0 0 0 8 0Z" />
+              <path
+                d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.39v-1.49c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.88 2.34.67.07-.52.28-.88.51-1.08-1.78-.2-3.64-.89-3.64-3.96 0-.88.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.7 7.7 0 0 1 8 3.72c.68 0 1.36.09 2 .27 1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.08-1.87 3.75-3.65 3.95.29.25.54.74.54 1.5v2.31c0 .22.15.46.55.38A8 8 0 0 0 8 0Z"
+              ></path>
             </svg>
             GitHub
           </a>
@@ -116,8 +142,13 @@ const guides = [
     <main id="content">
       <section class="frame hero" aria-labelledby="headline">
         <div class="intro">
-          <a class="release" href={repository + "/releases/tag/v" + version}>
+          <a
+            class={badgeVariants({ variant: "outline", className: "release" })}
+            aria-label={`Release notes for Japka v${version}`}
+            href={repository + "/releases/tag/v" + version}
+          >
             <Tag size={14} /> v{version}
+            <ArrowUpRight size={13} />
           </a>
           <h1 id="headline">
             Serve files.
@@ -149,6 +180,43 @@ const guides = [
         </div>
         <RequestFlow />
       </section>
+      <aside
+        class="frame highlights"
+        aria-label="Performance and configuration review"
+      >
+        <a href={docs + "performance/#native-macos-and-apple-containers"}>
+          <strong>M4 Mac mini <small>· 16 GB RAM</small></strong>
+          <span>4 KiB HTTP/1.1 responses on native macOS, with 64 concurrent users.</span>
+          <dl class="flex flex-wrap gap-x-6 gap-y-2 py-1 tabular-nums">
+            <div>
+              <dt class="text-sm font-medium">Static file GET</dt>
+              <dd><b>139,020</b> req/s</dd>
+              <dd class="text-sm text-[var(--quiet)]">0.564 ms p95</dd>
+            </div>
+            <div>
+              <dt class="text-sm font-medium">Proxy GET</dt>
+              <dd><b>76,033</b> req/s</dd>
+              <dd class="text-sm text-[var(--quiet)]">0.988 ms p95</dd>
+            </div>
+          </dl>
+          <span class="detail-link"
+            >Benchmark setup <ArrowUpRight size={14} /></span
+          >
+        </a>
+        <a href={docs + "config-review/"}>
+          <strong><code>japka config plan</code></strong>
+          <span
+            class="plan-preview"
+            aria-label="Excerpt from a configuration plan"
+            ><code>Route source: environment → file</code><code
+              >Add route host "*" prefix "/api/"</code
+            ></span
+          >
+          <span class="detail-link"
+            >Review a sample plan <ArrowUpRight size={14} /></span
+          >
+        </a>
+      </aside>
       <section class="quick-section" id="quickstart">
         <div class="frame split">
           <div class="section-copy">
@@ -160,11 +228,15 @@ const guides = [
               Serve a page on your machine and check the response. Choose Cargo
               for a native install or Docker for the bundled sample site.
             </p>
-            <a class="inline-link" href={docs + "deployment/#kubernetes"}>
+            <a class={sectionLink} href={docs + "deployment/#kubernetes"}>
               <Box size={16} /> Deploy to Kubernetes
             </a>
           </div>
-          <Install client:visible />
+          <Install
+            client:visible
+            prompt={localizeAgentLinks(prompt)}
+            indexUrl={base + "llms.txt"}
+          />
         </div>
       </section>
       <section class="frame guide-section" id="guides">
@@ -177,25 +249,24 @@ const guides = [
             Configure what Japka serves and follow a change from review to
             rollout.
           </p>
-          <a class="inline-link" href={docs}>
-            All documentation
-          </a>
+          <a class={sectionLink} href={docs}> All documentation </a>
         </div>
         <div class="guide-list">
-          {guides.map(({ icon: Icon, title, detail, slug }) => (
-            <a href={docs + slug + "/"}>
-              <Icon size={23} />
-              <div>
-                <h3>{title}</h3>
-                <p>{detail}</p>
-                {slug === "config-review" && (
-                  <code>
-                    japka config plan active.json candidate.json --json
-                  </code>
-                )}
-              </div>
-            </a>
-          ))}
+          {
+            guides.map(({ icon: Icon, title, detail, slug }) => (
+              <a href={docs + slug + "/"}>
+                <Card className="h-full gap-3 border-[var(--rule)] bg-transparent p-5 text-inherit shadow-none">
+                  <Icon size={23} aria-hidden="true" />
+                  <CardTitle>
+                    <h3>{title}</h3>
+                  </CardTitle>
+                  <CardDescription className="text-[var(--quiet)] leading-relaxed">
+                    {detail}
+                  </CardDescription>
+                </Card>
+              </a>
+            ))
+          }
         </div>
       </section>
     </main>
@@ -211,9 +282,8 @@ const guides = [
           />
         </div>
         <nav aria-label="Project">
-          <a href={docs + "performance/"}>
-            Throughput, p95 latency, and test setup
-          </a>
+          <a href={docs + "performance/"}> Benchmarks </a>
+          <a href={base + "llms.txt"}>Agent docs</a>
           <a href={repository + "/releases"}>Releases</a>
           <a href="https://crates.io/crates/japka">crates.io</a>
           <a href={repository + "/blob/main/LICENSE"}>MIT license</a>

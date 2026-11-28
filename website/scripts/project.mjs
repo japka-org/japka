@@ -1,4 +1,4 @@
-export const repository = "https://github.com/japka-rs/japka";
+export const repository = "https://github.com/japka-org/japka";
 export const address = new URL(
   process.env.READTHEDOCS_CANONICAL_URL ||
     process.env.JAPKA_SITE_URL ||

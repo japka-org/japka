@@ -20,12 +20,12 @@ From the directory containing your **public website files**, start Japka and ope
 DOCUMENT_ROOT=. japka config test && DOCUMENT_ROOT=. japka
 ```
 
-Try the [sample site](https://japka.org/docs/deployment/#install-with-cargo) or download a prebuilt binary for Linux x86-64, Apple Silicon macOS, or Windows x86-64. [Release downloads](https://github.com/japka-rs/japka/releases/latest) · [Japka on crates.io](https://crates.io/crates/japka)
+Try the [sample site](https://japka.org/docs/deployment/#install-with-cargo) or download a prebuilt binary for Linux x86-64, Apple Silicon macOS, or Windows x86-64. [Release downloads](https://github.com/japka-org/japka/releases/latest) · [Japka on crates.io](https://crates.io/crates/japka)
 
 ## Run with Docker
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/japka-rs/japka:latest
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/japka-org/japka:latest
 ```
 
 Open <http://127.0.0.1:8080/> for the bundled site. [Mount your own site](https://japka.org/docs/deployment/#serve-your-own-site) · [Deploy to Kubernetes](https://japka.org/docs/deployment/#kubernetes)

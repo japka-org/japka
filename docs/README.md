@@ -1,5 +1,7 @@
 # Japka documentation
 
+[Project website](https://japka.org/) · [Browse the published guides](https://japka.org/docs/)
+
 Japka serves static websites, forwards HTTP requests to your applications, and balances traffic across backends.
 
 ## Get running

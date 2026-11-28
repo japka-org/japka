@@ -72,7 +72,7 @@ def check(origin, site, dist):
 
 if __name__ == "__main__":
     dist = Path(__file__).resolve().parents[1] / "dist"
-    site = urlsplit(os.getenv("READTHEDOCS_CANONICAL_URL") or os.getenv("JAPKA_SITE_URL") or "https://japka-rs.github.io/japka/")
+    site = urlsplit(os.getenv("READTHEDOCS_CANONICAL_URL") or os.getenv("JAPKA_SITE_URL") or "https://japka.org/")
     with TemporaryDirectory() as temp:
         base = site.path.strip("/")
         root = Path(temp)

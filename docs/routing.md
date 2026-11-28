@@ -15,6 +15,21 @@ Exact hostname matches take priority. Within each group the longest matching pre
 
 Bare upstream addresses and `http://` URLs use plaintext HTTP/1.1 and receive `Host: backend`. HTTPS upstreams also use HTTP/1.1 and receive their configured authority in the Host header. The default, `JAPKA_HTTP_BALANCE=round_robin`, rotates through equal-weight upstreams. Least connections counts outstanding proxied HTTP requests, including response bodies in flight. It selects the least busy peer and rotates ties. The plain listener and encrypted transports share pool state. With active checks enabled, selection skips unhealthy peers. By default each forwarded request selects one peer. Upstream TCP connection establishment times out after five seconds. A transport error before the upstream response headers arrive returns 502. If those headers take more than 60 seconds, Japka returns 504. Once the headers arrive, Japka streams the response body.
 
+## How a request reaches its destination
+
+In this example, Japka serves the homepage from disk. Each request under `/api/` goes to one available application backend.
+
+```mermaid
+flowchart TD
+    accTitle: Japka routes two example HTTP requests
+    accDescr: A home page request reads a file. An API request goes to one of two application backends.
+    client[Browser] --> japka[Japka]
+    japka -->|GET /| disk["public/index.html"]
+    japka -->|GET /api/items| pool[Backend pool]
+    pool --> api1[App A]
+    pool --> api2[App B]
+```
+
 ## Security considerations
 
 - **Forwarding headers**: Japka does not inject or strip `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, or `Forwarded`. Do not rely on client-supplied forwarding headers in backends unless an upstream edge proxy sanitizes them.

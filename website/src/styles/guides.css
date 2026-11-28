@@ -1,0 +1,40 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+:root {
+  --sl-font: "Geist Variable", system-ui, sans-serif;
+  --sl-font-mono: "IBM Plex Mono", monospace;
+  --sl-color-accent: #5ea883;
+  --sl-color-accent-high: #a5e1bc;
+  --sl-color-accent-low: #143c30;
+}
+:root[data-theme="light"] {
+  --sl-color-accent: #226544;
+  --sl-color-accent-high: #15422f;
+  --sl-color-accent-low: #daf0dd;
+}
+.sl-markdown-content img[src*="/generated/"][src$=".svg"] {
+  background: #073d32;
+  border-radius: 0.65rem;
+  margin-inline: auto;
+  padding: 0.8rem;
+  max-width: 100%;
+  height: auto;
+}
+.site-title img {
+  border-radius: 0.35rem;
+}
+@media (prefers-reduced-motion: no-preference) {
+  main {
+    animation: guide-in 180ms ease-out;
+  }
+  @keyframes guide-in {
+    from {
+      opacity: 0.65;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}

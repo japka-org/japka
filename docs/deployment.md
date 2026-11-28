@@ -99,6 +99,12 @@ To serve your own site, mount a read-only volume at `/app/public` or supply an i
 
 Run `japka config test` with the same working directory, environment, and files that the service will use. To review a proposed JSON file, run `japka config plan active.json candidate.json --json` and inspect its `review` entries. Unix processes can reload supported file settings with SIGHUP. Changes to startup environment variables require a new process. [Configuration review walkthrough](config-review.md) · [Reload procedure](reload.md)
 
+### Verify the deployment
+
+- [ ] Both replicas report ready.
+- [ ] A request through the forwarded Service returns HTTP 200.
+- [ ] The response contains the bundled page or the content you deployed.
+
 ## Other deployment options
 
 - **Prebuilt binaries.** The release archives include the executable and sample site. Extract the archive and start Japka from the directory containing `public/`. [Release downloads](https://github.com/japka-rs/japka/releases/latest)

@@ -63,7 +63,36 @@ japka 2>japka.log &
 JAPKA_PID=$!
 ```
 
-In CI, have a trusted job generate the plan with the deployment inputs and save the exact candidate and plan as artifacts for the proposed revision. Show the reviewer `.review[]` and the SHA-256 of the saved plan. The deploy job receives the approved digest from the approval record. A changed candidate, plan or baseline requires fresh review. Keep the deploy credentials, helper and probe under the deploy job’s control.
+In CI, have a trusted job generate the plan with the deployment inputs and save the exact candidate and plan as artifacts for the proposed revision. Show the reviewer `.review[]` and the SHA-256 of the saved plan. The deploy job receives the approved digest from the approval record. Keep the deploy credentials, helper and probe under the deploy job’s control.
+
+> [!IMPORTANT]
+> Approval applies to the exact plan digest. Review a fresh plan if the baseline, candidate, or plan changes.
+
+<details>
+<summary>Follow the approved file through the Unix deploy job</summary>
+
+```mermaid
+sequenceDiagram
+    accTitle: Review and apply a Japka configuration
+    accDescr: The deploy job verifies the reviewed change, reloads it, and restores the previous file if the route probe fails.
+    participant R as Reviewer
+    participant D as Deploy job
+    participant J as Japka
+    R->>D: Approve saved plan digest
+    D->>D: Verify plan, candidate, and running baseline
+    D->>J: Apply reviewed file and signal reload
+    J-->>D: Acknowledge candidate digest
+    D->>J: Probe affected route
+    alt Expected response
+        D-->>R: Report success
+    else Probe fails
+        D->>J: Restore previous file and reload
+        J-->>D: Acknowledge restored digest
+        D-->>R: Report failed probe and rollback
+    end
+```
+
+</details>
 
 For the local example, save the [Unix deploy helper](../deploy/apply-config.py) as `apply-config.py` in the working directory. Display the digest, review the plan, then enter the digest you approved.
 

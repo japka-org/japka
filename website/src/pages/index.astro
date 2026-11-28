@@ -1,0 +1,224 @@
+---
+import "@fontsource-variable/geist";
+import "@fontsource/instrument-serif/latin-400-italic.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "../styles/landing.css";
+import {
+  BookOpen,
+  Box,
+  FileCode2,
+  GitPullRequest,
+  LockKeyhole,
+  Route,
+  Tag,
+  Terminal,
+} from "lucide-react";
+import { buttonVariants } from "../components/ui/button";
+import Install from "../components/Install";
+import RequestFlow from "../components/RequestFlow.astro";
+import manifest from "../../../Cargo.toml?raw";
+import { base, imageAlt, repository } from "../../scripts/project.mjs";
+const brand = base + "generated/wordmark.webp";
+const version = manifest.match(/^version = "([^"]+)"/m)![1];
+const docs = base + "docs/";
+const title = "Japka — Rust web server, reverse proxy, and load balancer";
+const description =
+  "Serve static sites, route API requests, and balance traffic across backends. Try Japka with Cargo or Docker and explore the operator guides.";
+const canonical = new URL(base, Astro.site);
+const social = new URL(base + "generated/social.png", Astro.site);
+const guides = [
+  {
+    icon: Route,
+    title: "Route and balance requests",
+    detail:
+      "Match hosts and paths, choose backends, and keep traffic on healthy instances.",
+    slug: "routing",
+  },
+  {
+    icon: GitPullRequest,
+    title: "Review a configuration change",
+    detail:
+      "Inspect an agent’s proposed routes and approve the exact file to deploy.",
+    slug: "config-review",
+  },
+  {
+    icon: LockKeyhole,
+    title: "Enable HTTPS",
+    detail:
+      "Configure per-host certificates and serve clients over HTTP/2 and HTTP/3.",
+    slug: "edge",
+  },
+  {
+    icon: FileCode2,
+    title: "Migrate from NGINX",
+    detail:
+      "Translate your configuration and compare real responses before switching traffic.",
+    slug: "migration",
+  },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#f7f6ed" />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href={base + "generated/favicon.png"} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={social} />
+    <meta property="og:image:alt" content={imageAlt} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="skip" href="#content">
+      Skip to content
+    </a>
+    <header class="mast">
+      <div class="frame nav">
+        <a href={base} aria-label="Japka home">
+          <img
+            class="wordmark"
+            src={brand}
+            width="128"
+            height="43"
+            alt="Japka"
+          />
+        </a>
+        <nav aria-label="Main">
+          <a class="quick-nav" href="#quickstart">
+            Quickstart
+          </a>
+          <a href={docs}>Documentation</a>
+          <a class="repo" href={repository}>
+            <svg
+              aria-hidden="true"
+              width="17"
+              height="17"
+              viewBox="0 0 16 16"
+              fill="currentColor"
+            >
+              <path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.39v-1.49c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.88 2.34.67.07-.52.28-.88.51-1.08-1.78-.2-3.64-.89-3.64-3.96 0-.88.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.7 7.7 0 0 1 8 3.72c.68 0 1.36.09 2 .27 1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.08-1.87 3.75-3.65 3.95.29.25.54.74.54 1.5v2.31c0 .22.15.46.55.38A8 8 0 0 0 8 0Z" />
+            </svg>
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+    <main id="content">
+      <section class="frame hero" aria-labelledby="headline">
+        <div class="intro">
+          <a class="release" href={repository + "/releases/tag/v" + version}>
+            <Tag size={14} /> v{version}
+          </a>
+          <h1 id="headline">
+            Serve files.
+            <br />
+            <em>Route traffic.</em>
+          </h1>
+          <p>
+            A web server, reverse proxy, and load balancer written in Rust.
+            Serve your site from disk and route API requests to healthy
+            backends.
+          </p>
+          <div class="actions">
+            <a
+              class={buttonVariants({ className: "cta primary" })}
+              href={docs + "deployment/#install-with-cargo"}
+            >
+              <Terminal size={18} /> Serve your first page
+            </a>
+            <a
+              class={buttonVariants({
+                variant: "outline",
+                className: "cta secondary",
+              })}
+              href={docs}
+            >
+              <BookOpen size={17} /> Browse the docs
+            </a>
+          </div>
+        </div>
+        <RequestFlow />
+      </section>
+      <section class="quick-section" id="quickstart">
+        <div class="frame split">
+          <div class="section-copy">
+            <div class="section-icon">
+              <Terminal size={23} />
+            </div>
+            <h2>Run Japka locally.</h2>
+            <p>
+              Serve a page on your machine and check the response. Choose Cargo
+              for a native install or Docker for the bundled sample site.
+            </p>
+            <a class="inline-link" href={docs + "deployment/#kubernetes"}>
+              <Box size={16} /> Deploy to Kubernetes
+            </a>
+          </div>
+          <Install client:visible />
+        </div>
+      </section>
+      <section class="frame guide-section" id="guides">
+        <div class="section-copy">
+          <div class="section-icon">
+            <BookOpen size={23} />
+          </div>
+          <h2>Operator guides.</h2>
+          <p>
+            Configure what Japka serves and follow a change from review to
+            rollout.
+          </p>
+          <a class="inline-link" href={docs}>
+            All documentation
+          </a>
+        </div>
+        <div class="guide-list">
+          {guides.map(({ icon: Icon, title, detail, slug }) => (
+            <a href={docs + slug + "/"}>
+              <Icon size={23} />
+              <div>
+                <h3>{title}</h3>
+                <p>{detail}</p>
+                {slug === "config-review" && (
+                  <code>
+                    japka config plan active.json candidate.json --json
+                  </code>
+                )}
+              </div>
+            </a>
+          ))}
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="frame footer-inner">
+        <div>
+          <img
+            src={brand}
+            class="wordmark"
+            width="105"
+            height="35"
+            alt="Japka"
+          />
+        </div>
+        <nav aria-label="Project">
+          <a href={docs + "performance/"}>
+            Throughput, p95 latency, and test setup
+          </a>
+          <a href={repository + "/releases"}>Releases</a>
+          <a href="https://crates.io/crates/japka">crates.io</a>
+          <a href={repository + "/blob/main/LICENSE"}>MIT license</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

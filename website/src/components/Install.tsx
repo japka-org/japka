@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Terminal } from "lucide-react";
 import { Button } from "./ui/button";
+import { Card } from "./ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
 const methods = [
@@ -73,39 +74,45 @@ export default function Install({
   indexUrl: string;
 }) {
   return (
-    <Tabs defaultValue="Cargo" className="install">
-      <div className="terminal-bar">
-        <span>
-          <Terminal size={17} aria-hidden="true" /> Quickstart
-        </span>
-        <TabsList aria-label="Installation method" className="method-list">
-          {methods.map(({ name }) => (
-            <TabsTrigger value={name} key={name}>
-              {name}
-            </TabsTrigger>
-          ))}
-          <TabsTrigger value="agent">AI agent</TabsTrigger>
-        </TabsList>
-      </div>
-      {methods.map(({ name, prerequisite, commands, result }) => (
-        <TabsContent key={name} value={name} className="terminal-body">
-          <p>{prerequisite}</p>
-          <Commands lines={commands} />
-          <p>Check from a second terminal</p>
-          <Commands lines={["curl --fail http://127.0.0.1:8080/"]} />
-          <div className="response">
-            <span>Expected response</span>
-            <code>{result}</code>
-          </div>
+    <Tabs defaultValue="Cargo" asChild>
+      <Card className="install gap-0 py-0">
+        <div className="terminal-bar">
+          <span>
+            <Terminal size={17} aria-hidden="true" /> Quickstart
+          </span>
+          <TabsList aria-label="Installation method" className="method-list">
+            {methods.map(({ name }) => (
+              <TabsTrigger value={name} key={name}>
+                {name}
+              </TabsTrigger>
+            ))}
+            <TabsTrigger value="agent">AI agent</TabsTrigger>
+          </TabsList>
+        </div>
+        {methods.map(({ name, prerequisite, commands, result }) => (
+          <TabsContent key={name} value={name} className="terminal-body">
+            <p>{prerequisite}</p>
+            <Commands lines={commands} />
+            <p>Check from a second terminal</p>
+            <Commands lines={["curl --fail http://127.0.0.1:8080/"]} />
+            <div className="response">
+              <span>Expected response</span>
+              <code>{result}</code>
+            </div>
+          </TabsContent>
+        ))}
+        <TabsContent value="agent" className="terminal-body agent-setup">
+          <p>Paste this prompt into your coding agent.</p>
+          <Commands lines={[prompt]} label="Copy prompt" />
+          <Button
+            asChild
+            variant="link"
+            className="agent-index h-auto whitespace-normal p-0"
+          >
+            <a href={indexUrl}>Read the agent documentation index</a>
+          </Button>
         </TabsContent>
-      ))}
-      <TabsContent value="agent" className="terminal-body agent-setup">
-        <p>Paste this prompt into your coding agent.</p>
-        <Commands lines={[prompt]} label="Copy prompt" />
-        <a className="agent-index" href={indexUrl}>
-          Read the agent documentation index
-        </a>
-      </TabsContent>
+      </Card>
     </Tabs>
   );
 }

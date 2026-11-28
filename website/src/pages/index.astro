@@ -14,6 +14,8 @@ import {
   Tag,
   Terminal,
 } from "lucide-react";
+import { badgeVariants } from "../components/ui/badge";
+import { Card, CardDescription, CardTitle } from "../components/ui/card";
 import { buttonVariants } from "../components/ui/button";
 import Install from "../components/Install";
 import RequestFlow from "../components/RequestFlow.astro";
@@ -27,6 +29,10 @@ import {
 } from "../../scripts/project.mjs";
 const prompt = overview.match(/^```text\n([\s\S]*?)\n```$/m)?.[1];
 if (!prompt) throw new Error("Missing agent setup prompt in docs/README.md");
+const sectionLink = buttonVariants({
+  variant: "link",
+  className: "inline-link h-auto p-0",
+});
 const brand = base + "generated/wordmark.webp";
 const version = manifest.match(/^version = "([^"]+)"/m)![1];
 const docs = base + "docs/";
@@ -109,7 +115,14 @@ const guides = [
         <nav aria-label="Main">
           <a class="quick-nav" href="#quickstart"> Quickstart </a>
           <a href={docs}>Documentation</a>
-          <a class="repo" href={repository}>
+          <a
+            class={buttonVariants({
+              variant: "outline",
+              size: "sm",
+              className: "repo",
+            })}
+            href={repository}
+          >
             <svg
               aria-hidden="true"
               width="17"
@@ -130,7 +143,7 @@ const guides = [
       <section class="frame hero" aria-labelledby="headline">
         <div class="intro">
           <a
-            class="release"
+            class={badgeVariants({ variant: "outline", className: "release" })}
             aria-label={`Release notes for Japka v${version}`}
             href={repository + "/releases/tag/v" + version}
           >
@@ -206,7 +219,7 @@ const guides = [
               Serve a page on your machine and check the response. Choose Cargo
               for a native install or Docker for the bundled sample site.
             </p>
-            <a class="inline-link" href={docs + "deployment/#kubernetes"}>
+            <a class={sectionLink} href={docs + "deployment/#kubernetes"}>
               <Box size={16} /> Deploy to Kubernetes
             </a>
           </div>
@@ -227,17 +240,21 @@ const guides = [
             Configure what Japka serves and follow a change from review to
             rollout.
           </p>
-          <a class="inline-link" href={docs}> All documentation </a>
+          <a class={sectionLink} href={docs}> All documentation </a>
         </div>
         <div class="guide-list">
           {
             guides.map(({ icon: Icon, title, detail, slug }) => (
               <a href={docs + slug + "/"}>
-                <Icon size={23} />
-                <div>
-                  <h3>{title}</h3>
-                  <p>{detail}</p>
-                </div>
+                <Card className="h-full gap-3 border-[var(--rule)] bg-transparent p-5 text-inherit shadow-none">
+                  <Icon size={23} aria-hidden="true" />
+                  <CardTitle>
+                    <h3>{title}</h3>
+                  </CardTitle>
+                  <CardDescription className="text-[var(--quiet)] leading-relaxed">
+                    {detail}
+                  </CardDescription>
+                </Card>
               </a>
             ))
           }

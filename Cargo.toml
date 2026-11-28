@@ -1,12 +1,12 @@
 [package]
 name = "japka"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "HTTP reverse proxy, load balancer and static file server"
 license = "MIT"
 readme = "README.md"
 include = ["/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/notices/", "/src/", "/public/"]
-repository = "https://github.com/japka-rs/japka"
+repository = "https://github.com/japka-org/japka"
 homepage = "https://japka.org/"
 documentation = "https://japka.org/docs/"
 

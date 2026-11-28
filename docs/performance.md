@@ -17,7 +17,7 @@ Each value is the median of four measured rounds. Throughput is in requests per 
 | Apple container | Static 256 KiB | 14,757 | 14,859 | +0.70% | 4.9390 | 4.9190 | −0.40% |
 | Apple container | Proxy 256 KiB | 11,539 | 11,740 | +1.74% | 6.7035 | 6.4875 | −3.22% |
 
-The published Japka 0.2.0 run on the same host recorded 46,233 req/s and 1.638 ms p95 for the container 4 KiB proxy, close to the cleanup’s initial result. Across all eight workloads, cleanup throughput was at most 0.4% lower and p95 at most 0.6% higher than the published run. The archived benchmark includes the fixture generator, validation script, raw samples, and reproduction commands. [Japka 0.2.0 benchmark](https://github.com/japka-rs/japka/blob/dbad8f8ab62a2b39164bd6b3942773f0e347a0db/bench/README.md)
+The published Japka 0.2.0 run on the same host recorded 46,233 req/s and 1.638 ms p95 for the container 4 KiB proxy, close to the cleanup’s initial result. Across all eight workloads, cleanup throughput was at most 0.4% lower and p95 at most 0.6% higher than the published run. The archived benchmark includes the fixture generator, validation script, raw samples, and reproduction commands. [Japka 0.2.0 benchmark](https://github.com/japka-org/japka/blob/dbad8f8ab62a2b39164bd6b3942773f0e347a0db/bench/README.md)
 
 ## Apple-container 4 KiB proxy follow-ups
 
@@ -33,14 +33,14 @@ In the pinned run, throughput changed by −0.28% to +1.13% across individual pa
 
 ## Method and scope
 
-- **Builds.** Both locked release builds reported Japka 0.2.2. The baseline was `dbad8f8ab62a2b39164bd6b3942773f0e347a0db`. The measured cleanup was committed as `f85e2d1`. Native ARM64 builds used Rust 1.100.1 and Linux ARM64 builds used Rust 1.100.0. [Cleanup revision](https://github.com/japka-rs/japka/commit/f85e2d13a4c5d2dfdbd0149d979b47017aa31e4f)
+- **Builds.** Both locked release builds reported Japka 0.2.2. The baseline was `dbad8f8ab62a2b39164bd6b3942773f0e347a0db`. The measured cleanup was committed as `f85e2d1`. Native ARM64 builds used Rust 1.100.1 and Linux ARM64 builds used Rust 1.100.0. [Cleanup revision](https://github.com/japka-org/japka/commit/f85e2d13a4c5d2dfdbd0149d979b47017aa31e4f)
 - **Host and load.** An Apple M4 Mac mini with 16 GiB RAM ran macOS 27.2.1 and Apple `container` 1.2.0 with two configured vCPUs and 1 GiB RAM per guest. Japka processes each used one network worker and one blocking worker. The client, wrk 4.2.0, used two threads and 64 persistent connections to the native loopback listener or the guest’s forwarded port.
 - **Fixtures and checks.** The client fetched warm 4 KiB and 256 KiB files made from repeated `0123456789abcdef` bytes, directly and through a reverse proxy. After two seconds of warm-up, it measured five seconds per sample in the initial and fresh-guest runs and eight seconds in the two single-guest follow-ups. All 144 measured samples passed the socket, timeout, and response-count checks. This includes NGINX 1.31.10 reference samples from the initial comparison. All **40,207,900 measured responses** returned HTTP 200 and matched the expected bytes. [Per-sample measurements](performance-samples.csv)
 - **Scope.** The results cover warm plaintext HTTP/1.1 static and proxy requests at concurrency 64 on this host. TLS, HTTP/2, and HTTP/3 were outside the test scope.
 
 ## Aviv’s native GET benchmark
 
-Aviv measured the header-removal and GET-dispatch changes on an M4 Mac mini running macOS 26.6.2 with Rust 1.98.1. The native harness used the default upstream client, one network worker, one blocking worker, and a shared Japka origin. The table gives the medians of three rounds with 64 persistent HTTP/1.1 connections. All 9,775,647 responses returned HTTP 200 and matched the fixture. These measurements used a different host setup from the cleanup comparison above. [PR #5](https://github.com/japka-rs/japka/pull/5) · [Per-round measurements](performance-pr5-native.csv) · [Harness at the measured revision](https://github.com/japka-rs/japka/blob/649b4534a1fdaa2e09052b4576ed1d922c4e165f/bench/macos.py)
+Aviv measured the header-removal and GET-dispatch changes on an M4 Mac mini running macOS 26.6.2 with Rust 1.98.1. The native harness used the default upstream client, one network worker, one blocking worker, and a shared Japka origin. The table gives the medians of three rounds with 64 persistent HTTP/1.1 connections. All 9,775,647 responses returned HTTP 200 and matched the fixture. These measurements used a different host setup from the cleanup comparison above. [PR #5](https://github.com/japka-org/japka/pull/5) · [Per-round measurements](performance-pr5-native.csv) · [Harness at the measured revision](https://github.com/japka-org/japka/blob/649b4534a1fdaa2e09052b4576ed1d922c4e165f/bench/macos.py)
 
 | HTTP/1.1 GET | Japka req/s | NGINX req/s | Japka p95 ms | NGINX p95 ms |
 | --- | ---: | ---: | ---: | ---: |

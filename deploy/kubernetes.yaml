@@ -22,7 +22,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: japka
-          image: ghcr.io/japka-rs/japka:latest
+          image: ghcr.io/japka-org/japka:latest
           imagePullPolicy: IfNotPresent
           env:
             - name: LISTEN

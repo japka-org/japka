@@ -77,6 +77,7 @@ def clean_env(**extra):
         "COMPRESS", "JAPKA_ACCESS_LOG", "JAPKA_SENDFILE", "JAPKA_STATIC_LISTEN",
         "JAPKA_HTTPS_REDIRECT", "JAPKA_UPSTREAM_CA", "JAPKA_UPSTREAM_CERT",
         "JAPKA_UPSTREAM_KEY", "JAPKA_TCP_LISTENERS", "JAPKA_UDP_LISTENERS",
+        "JPM_ACME_WEBROOT",
     )
     env = {k: v for k, v in os.environ.items() if k not in scrub}
     env.update(extra)
@@ -90,14 +91,23 @@ def check_cli_and_preflight(work):
         res = subprocess.run([JAPKA, *help_args], capture_output=True, text=True, timeout=5)
         assert res.returncode == 0 and "Usage:" in res.stdout, (help_args, res.returncode, res.stdout)
 
-    # Invalid routes[].host (port or wildcard) must be rejected by config test.
-    for bad_host in ("docs.example:8080", "*.example.com", ""):
+    # Exact hosts and leading wildcards are supported. Reject other wildcard shapes and ports.
+    for host, expected_exit in (
+        ("docs.example.com", 0),
+        ("*.example.com", 0),
+        ("docs.example:8080", 1),
+        ("*.example.com:8080", 1),
+        ("docs.*.example.com", 1),
+        ("*.*.example.com", 1),
+        ("*", 1),
+        ("", 1),
+    ):
         env = clean_env(
             DOCUMENT_ROOT=str(work),
-            JAPKA_ROUTES=json.dumps([{"host": bad_host, "prefix": "/api/", "upstreams": ["127.0.0.1:9001"]}]),
+            JAPKA_ROUTES=json.dumps([{"host": host, "prefix": "/api/", "upstreams": ["127.0.0.1:9001"]}]),
         )
         res = subprocess.run([JAPKA, "config", "test"], capture_output=True, text=True, env=env, timeout=5)
-        assert res.returncode == 1, (bad_host, res.returncode, res.stdout)
+        assert res.returncode == expected_exit, (host, res.returncode, res.stdout)
 
     # Duplicate listener address must be rejected by config test.
     port = free_port()

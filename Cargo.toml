@@ -1,13 +1,14 @@
 [package]
 name = "japka"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "HTTP reverse proxy, load balancer and static file server"
 license = "MIT"
 readme = "README.md"
 include = ["/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/notices/", "/src/", "/public/"]
 repository = "https://github.com/japka-rs/japka"
-documentation = "https://github.com/japka-rs/japka/blob/main/docs/README.md"
+homepage = "https://japka.org/"
+documentation = "https://japka.org/docs/"
 
 [dependencies]
 futures-util = "0.3"

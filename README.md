@@ -1,10 +1,12 @@
-# <img src="https://raw.githubusercontent.com/japka-rs/japka/main/public/brand/japka-logo.png" width="360" alt="Japka">
+# [![Japka](https://japka.org/generated/wordmark.webp)](https://japka.org/)
 
 Japka is a web server, reverse proxy, and load balancer written in Rust. It can serve your website from disk and forward requests under `/api/` to your application. When the application runs on several backends, Japka distributes requests across them.
 
+[Project website](https://japka.org/) · [Operator guides](https://japka.org/docs/)
+
 - **Routing and protocols.** Route by hostname and path, serve HTTPS over HTTP/2 or HTTP/3, and proxy WebSocket connections.
 - **Health checks and reloads.** Send traffic to healthy backends and update routes and certificates on Unix while existing requests finish.
-- **AI-assisted configuration.** An agent can prepare your setup, validate it, and show you what would change before deployment. [Copy the setup prompt](https://github.com/japka-rs/japka/blob/main/docs/README.md#get-running)
+- **AI-assisted configuration.** An agent can prepare your setup, validate it, and show you what would change before deployment. [Copy the setup prompt](https://japka.org/docs/#get-running)
 
 ## Install with Cargo
 
@@ -18,7 +20,7 @@ From the directory containing your **public website files**, start Japka and ope
 DOCUMENT_ROOT=. japka
 ```
 
-Try the [sample site](https://github.com/japka-rs/japka/blob/main/docs/deployment.md#install-with-cargo) or download a [prebuilt binary](https://github.com/japka-rs/japka/releases/latest). [Japka on crates.io](https://crates.io/crates/japka)
+Try the [sample site](https://japka.org/docs/deployment/#install-with-cargo) or download a [prebuilt binary](https://github.com/japka-rs/japka/releases/latest). [Japka on crates.io](https://crates.io/crates/japka)
 
 ## Run with Docker
 
@@ -26,7 +28,7 @@ Try the [sample site](https://github.com/japka-rs/japka/blob/main/docs/deploymen
 docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/japka-rs/japka:latest
 ```
 
-Open <http://127.0.0.1:8080/> for the bundled site. [Mount your own site](https://github.com/japka-rs/japka/blob/main/docs/deployment.md#serve-your-own-site) · [Deploy to Kubernetes](https://github.com/japka-rs/japka/blob/main/docs/deployment.md#kubernetes)
+Open <http://127.0.0.1:8080/> for the bundled site. [Mount your own site](https://japka.org/docs/deployment/#serve-your-own-site) · [Deploy to Kubernetes](https://japka.org/docs/deployment/#kubernetes)
 
 ## Review an agent’s configuration change
 
@@ -36,10 +38,10 @@ Compare the active configuration with the agent’s proposal before approving it
 japka config plan active.json candidate.json --json
 ```
 
-When an agent proposes adding a route, the plan shows its host, path prefix, and backends, along with how many existing routes stay in place. On Unix, a trusted deploy job can reload the approved file, check the response from `/api/`, and restore the previous file if the check fails. [Try the walkthrough](https://github.com/japka-rs/japka/blob/main/docs/config-review.md) · [Configuration instructions for agents](https://github.com/japka-rs/japka/blob/main/AGENTS.md#navigate-configuration)
+When an agent proposes adding a route, the plan shows its host, path prefix, and backends, along with how many existing routes stay in place. On Unix, a trusted deploy job can reload the approved file, check the response from `/api/`, and restore the previous file if the check fails. [Try the walkthrough](https://japka.org/docs/config-review/) · [Configuration instructions for agents](https://github.com/japka-rs/japka/blob/main/AGENTS.md#navigate-configuration)
 
 ## Port an NGINX deployment
 
-Translate an `nginx -T` dump into a candidate configuration, review the reported differences, and compare responses before switching traffic. [NGINX migration guide](https://github.com/japka-rs/japka/blob/main/docs/migration.md)
+Translate an `nginx -T` dump into a candidate configuration, review the reported differences, and compare responses before switching traffic. [NGINX migration guide](https://japka.org/docs/migration/)
 
-[Performance benchmarks](https://github.com/japka-rs/japka/blob/main/docs/performance.md) · [Documentation](https://github.com/japka-rs/japka/blob/main/docs/README.md) · [MIT license](LICENSE)
+[Performance benchmarks](https://japka.org/docs/performance/) · [Documentation](https://japka.org/docs/) · [MIT license](LICENSE)

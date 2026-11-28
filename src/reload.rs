@@ -6,6 +6,7 @@ use tokio::sync::watch;
 
 pub struct Generation {
     file_sha256: Option<String>,
+    pub jpm_hosts: Vec<crate::jpm::Host>,
     pub sites: Vec<(String, sites::Site)>,
     pub policies: policy::Policies,
     pub routes: Vec<routing::Route>,
@@ -17,6 +18,8 @@ pub type Live = watch::Receiver<Generation>;
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileConfig {
+    #[serde(default)]
+    jpm_hosts: Vec<crate::jpm::Host>,
     /// Host-specific static roots. Omission clears all named sites.
     #[serde(default)]
     sites: Vec<sites::Definition>,
@@ -148,7 +151,29 @@ impl Source {
             !self.check,
             self.fixed_upstream,
         )?;
+        let jpm_hosts = crate::jpm::validate_hosts(file.jpm_hosts)?;
+        for host in &jpm_hosts {
+            if host.tls
+                && !tls
+                    .as_ref()
+                    .is_some_and(|tls| tls.named_hosts.contains(&host.host))
+            {
+                return Err(io::Error::other(format!(
+                    "{} requires a matching entry in tls.hosts",
+                    host.host
+                )));
+            }
+        }
         if let Some(view) = snapshot {
+            view.jpm_hosts = jpm_hosts
+                .iter()
+                .map(|host| {
+                    Ok((
+                        host.host.clone(),
+                        serde_json::to_value(host).map_err(io::Error::other)?,
+                    ))
+                })
+                .collect::<io::Result<_>>()?;
             view.proxy = proxy.for_review();
             view.file_sha256.clone_from(&file_sha256);
             view.routes = routes.iter().map(routing::Route::definition).collect();
@@ -164,6 +189,7 @@ impl Source {
         }
         Ok(Generation {
             file_sha256,
+            jpm_hosts,
             sites,
             routes,
             tls,

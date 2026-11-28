@@ -42,13 +42,37 @@ use rustls::{
 struct Certificates {
     default: Arc<CertifiedKey>,
     named: ResolvesServerCertUsingSni,
+    wildcards: Vec<(String, Arc<CertifiedKey>)>,
 }
 
 impl ResolvesServerCert for Certificates {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let wildcard = hello
+            .server_name()
+            .and_then(|host| {
+                self.wildcards
+                    .iter()
+                    .find(|(pattern, _)| wildcard_certificate_matches(pattern, host))
+            })
+            .map(|(_, key)| key.clone());
         self.named
             .resolve(hello)
+            .or(wildcard)
             .or_else(|| Some(self.default.clone()))
+    }
+}
+
+fn wildcard_certificate_matches(pattern: &str, host: &str) -> bool {
+    let suffix = &pattern[1..];
+    crate::routing::host_matches(pattern, host) && !host[..host.len() - suffix.len()].contains('.')
+}
+
+impl Credentials {
+    pub(crate) fn has_host(&self, host: &str) -> bool {
+        self.named_hosts.contains(host)
+            || self.named_hosts.iter().any(|pattern| {
+                pattern.starts_with("*.") && wildcard_certificate_matches(pattern, host)
+            })
     }
 }
 
@@ -81,25 +105,39 @@ pub fn credentials(
     let default = Arc::new(load_key(cert, key)?);
     let mut named = ResolvesServerCertUsingSni::new();
     let mut names = HashSet::new();
+    let mut wildcards = Vec::new();
     for host in hosts {
-        let name = host.host.to_ascii_lowercase();
+        let name = crate::routing::validate_host_pattern(&host.host, "TLS host")?;
         if !names.insert(name.clone()) {
             return Err(io::Error::other(format!("duplicate TLS hostname: {name}")));
         }
-        named
-            .add(
-                &name,
-                load_key(&base.join(host.cert), &base.join(host.key))?,
-            )
-            .map_err(|e| io::Error::other(format!("TLS host {name}: {e}")))?;
+        let key = load_key(&base.join(host.cert), &base.join(host.key))?;
+        if let Some(suffix) = name.strip_prefix("*.") {
+            let mut validator = ResolvesServerCertUsingSni::new();
+            for label in ["jpm-wildcard-check-a", "jpm-wildcard-check-b"] {
+                validator
+                    .add(&format!("{label}.{suffix}"), key.clone())
+                    .map_err(|e| io::Error::other(format!("TLS host {name}: {e}")))?;
+            }
+            wildcards.push((name, Arc::new(key)));
+        } else {
+            named
+                .add(&name, key)
+                .map_err(|e| io::Error::other(format!("TLS host {name}: {e}")))?;
+        }
     }
+    wildcards.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(io::Error::other)?
     .with_no_client_auth()
-    .with_cert_resolver(Arc::new(Certificates { default, named }));
+    .with_cert_resolver(Arc::new(Certificates {
+        default,
+        named,
+        wildcards,
+    }));
     config.alpn_protocols = vec![b"h3".to_vec()];
     let quic = quinn::crypto::rustls::QuicServerConfig::try_from(config.clone())
         .map_err(io::Error::other)?;

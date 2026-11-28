@@ -165,6 +165,12 @@ pub(super) const ENVIRONMENT: &[(&str, &str, &str, &str)] = &[
         "Port for the loopback listener when LISTEN is unset.",
     ),
     (
+        "JPM_ACME_WEBROOT",
+        "directory path",
+        "unset",
+        "Serve HTTP-01 tokens from this directory and require a matching named certificate for HTTPS requests.",
+    ),
+    (
         "RATE_LIMIT",
         "u64 requests per second",
         "0",

@@ -10,7 +10,7 @@ Set `JAPKA_HTTPS_REDIRECT=app.example` (or `app.example:8443`) at startup to ret
 
 ## Per-host certificates
 
-Add exact DNS names to `tls.hosts` in the reload file. Each certificate must cover its configured name. Paths are relative to the configuration file. For example:
+Add exact DNS names or leading wildcards to `tls.hosts` in the reload file. Each certificate must cover its configured name. Exact SNI names take priority, and a wildcard certificate matches one subdomain label. Paths are relative to the configuration file. For example:
 
 ```json
 {"tls":{"cert":"default.pem","key":"default.key","hosts":[
@@ -20,6 +20,12 @@ Add exact DNS names to `tls.hosts` in the reload file. Each certificate must cov
 ```
 
 TCP TLS and QUIC select the chain during the handshake using SNI. HTTP Host routing then selects the application or static site. Japka requires a default certificate chain. On Unix, SIGHUP publishes the entire certificate set with routes and site roots. Duplicate names, invalid named certificates or mismatched keys reject the candidate.
+
+## Per-host settings for proxy managers
+
+The reloadable `jpm_hosts` array lets [Japka Proxy Manager](https://github.com/avivgr/japka-proxy-manager) configure HTTPS and HTTP behavior alongside proxy routes. Each entry has a `host` pattern and can enable `tls`, `force_https`, `hsts`, and `hsts_subdomains`. A TLS entry needs a matching entry in `tls.hosts`. Force HTTPS returns 301 and preserves the path and query. To respond without proxying, add an `action` of `{"type":"not_found"}` or a redirect action with `type`, `status`, `target`, and `preserve_path`. `japka config show` and `japka config plan` report these host settings.
+
+For ACME HTTP-01, set `JPM_ACME_WEBROOT` to the directory that holds the challenge token files. For Certbot webroot mode, this is the `.well-known/acme-challenge` subdirectory inside the webroot configured in Certbot. Japka serves token requests over HTTP before it applies per-host Force HTTPS. Leave the global `JAPKA_HTTPS_REDIRECT` unset for this setup. When `JPM_ACME_WEBROOT` is set, HTTPS requests also require an opted-in host, a named certificate and a matching SNI name. Use DNS-01 to obtain wildcard certificates.
 
 ## Verify HTTPS protocols
 

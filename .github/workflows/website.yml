@@ -11,6 +11,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
     strategy:
       matrix:
         host: [pages, readthedocs]
@@ -21,14 +24,22 @@ jobs:
       READTHEDOCS_CANONICAL_URL: ${{ matrix.host == 'readthedocs' && 'https://example.readthedocs.io/en/latest/' || '' }}
     steps:
       - uses: actions/checkout@v6
+      - name: Read the published site URL
+        if: matrix.host == 'pages'
+        id: pages
+        uses: actions/configure-pages@v5
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: website/package-lock.json
       - run: npm ci
-      - run: npm run build
-      - run: npm run check:links
+      - name: Build and check the site at its published URL
+        env:
+          JAPKA_SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          npm run build
+          npm run check:links
       - uses: actions/upload-pages-artifact@v4
         if: matrix.host == 'pages' && github.ref == 'refs/heads/main'
         with:

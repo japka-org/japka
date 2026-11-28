@@ -50,7 +50,7 @@ jobs:
           sudo apt-get install -y skopeo
           printf '%s' "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           printf '%s' "$DOCKERHUB_TOKEN" | skopeo login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
-          src=docker://ghcr.io/japka-rs/japka
+          src="docker://ghcr.io/$GITHUB_REPOSITORY"
           dst="docker://docker.io/$DOCKERHUB_NAMESPACE/japka"
           digest=$(skopeo inspect --format '{{.Digest}}' "$src:latest")
           skopeo inspect --raw "$src@$digest" | jq -e '[.manifests[].platform.architecture] | contains(["amd64","arm64"])'

@@ -15,7 +15,7 @@ cargo install japka
 japka --version
 ```
 
-For a prebuilt macOS binary, download the `macos-arm64` archive for Apple Silicon from the [release assets](https://github.com/japka-rs/japka/releases/latest).
+For a prebuilt macOS binary, download the `macos-arm64` archive for Apple Silicon from the [release assets](https://github.com/japka-org/japka/releases/latest).
 
 To serve an existing site, open a terminal in the directory containing your **public website files**. Check that Japka can read the site, then start the server.
 
@@ -44,7 +44,7 @@ Japka serves `./public` by default. Set `DOCUMENT_ROOT` to change the site direc
 The published image includes a sample site and supports Linux AMD64 and ARM64. This command exposes it on port 8080 on your machine.
 
 ```sh
-docker run --rm --name japka -p 127.0.0.1:8080:8080 ghcr.io/japka-rs/japka:latest
+docker run --rm --name japka -p 127.0.0.1:8080:8080 ghcr.io/japka-org/japka:latest
 ```
 
 In a second terminal, run `curl --fail http://127.0.0.1:8080/`. Look for **Japka is running** in the response. Run `docker stop japka` before starting another example on the same port.
@@ -56,7 +56,7 @@ From the directory containing your public website files, mount that directory re
 ```sh
 docker run --rm -p 127.0.0.1:8080:8080 \
   --mount "type=bind,src=$PWD,dst=/app/public,readonly" \
-  ghcr.io/japka-rs/japka:latest
+  ghcr.io/japka-org/japka:latest
 ```
 
 For a reverse proxy, attach Japka to the backend’s Docker network. For example, add `--network app-net -e UPSTREAMS=api:9001` before the image name if the backend is reachable as `api` on that network.
@@ -67,17 +67,17 @@ If your routes are in `config/japka.json`, mount the directory and validate the 
 
 ```sh
 docker run --rm --mount "type=bind,src=$PWD/config,dst=/etc/japka,readonly" \
-  -e JAPKA_CONFIG=/etc/japka/japka.json ghcr.io/japka-rs/japka:latest config test
+  -e JAPKA_CONFIG=/etc/japka/japka.json ghcr.io/japka-org/japka:latest config test
 ```
 
 To start the server, keep the mounts and environment, add `-p 127.0.0.1:8080:8080` before the image name, and omit the trailing `config test`.
 
 ## Kubernetes
 
-The [release manifest](../deploy/kubernetes.yaml) runs two replicas of the published Japka image and exposes a ClusterIP Service on TCP port 8080. You need `kubectl` and a cluster whose nodes can pull the GHCR image. Download the manifest to your deployment directory and check which cluster you are targeting.
+The [Kubernetes manifest](../deploy/kubernetes.yaml) runs two replicas of the published Japka image and exposes a ClusterIP Service on TCP port 8080. You need `kubectl` and a cluster whose nodes can pull the GHCR image. Download the manifest to your deployment directory and check which cluster you are targeting.
 
 ```sh
-curl -fL -o kubernetes.yaml https://github.com/japka-rs/japka/releases/latest/download/kubernetes.yaml
+curl -fL -o kubernetes.yaml https://raw.githubusercontent.com/japka-org/japka/main/deploy/kubernetes.yaml
 kubectl config current-context
 ```
 
@@ -107,13 +107,13 @@ Run `japka config test` with the same working directory, environment, and files 
 
 ## Other deployment options
 
-- **Prebuilt binaries.** The release archives include the executable and sample site. Extract the archive and start Japka from the directory containing `public/`. [Release downloads](https://github.com/japka-rs/japka/releases/latest)
+- **Prebuilt binaries.** The release archives include the executable and sample site. Extract the archive and start Japka from the directory containing `public/`. [Release downloads](https://github.com/japka-org/japka/releases/latest)
 - **Source builds.** From the repository root, use `cargo build --release --locked` for the native binary or `docker build -f deploy/Dockerfile -t japka .` for an image.
 - **TLS and additional ports.** HTTPS uses TCP. HTTP/3 also needs UDP on the TLS port. For TCP or UDP forwarding, expose each listener’s port and protocol on the Service. [HTTPS and HTTP/3 on Kubernetes](edge.md#kubernetes-tls-and-http3) · [TCP and UDP forwarding](streams.md#kubernetes)
 
 ### Apple containers
 
-On Apple silicon, Apple’s `container` can run the same GHCR image. Start the runtime with `container system start`, then use `container run --rm -p 127.0.0.1:8080:8080 ghcr.io/japka-rs/japka:latest`.
+On Apple silicon, Apple’s `container` can run the same GHCR image. Start the runtime with `container system start`, then use `container run --rm -p 127.0.0.1:8080:8080 ghcr.io/japka-org/japka:latest`.
 
 ### Native Windows
 

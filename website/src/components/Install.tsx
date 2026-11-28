@@ -21,7 +21,7 @@ const methods = [
     prerequisite: "With Docker running on your machine",
     commands: [
       "docker run --rm -p 127.0.0.1:8080:8080 \\",
-      "  ghcr.io/japka-rs/japka:latest",
+      "  ghcr.io/japka-org/japka:latest",
     ],
     result: "HTML containing “Japka is running”",
   },

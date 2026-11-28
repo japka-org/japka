@@ -6,7 +6,7 @@ Measure static file delivery and reverse-proxy throughput against a native binar
 
 The published Japka 0.3.0 macOS ARM64 binary and Linux ARM64 image ran on an M4 Mac mini with 16 GiB RAM, macOS 27.2.1, and Apple `container` 1.2.0. The container had two vCPUs and 1 GiB RAM. Each Japka process used one network worker and one blocking worker. Both environments used the default upstream client.
 
-The table shows medians from three Goose runs per environment with 64 concurrent users, two seconds of warm-up, and five measured seconds per workload. The client ran on the Mac and measured complete HTTP/1.1 responses over loopback or the guest’s forwarded port. All 6,089,368 measured responses returned HTTP 200 and matched the expected bytes. [Per-run measurements](performance-v0.3.0.csv) · [Release artifacts](https://github.com/japka-rs/japka/releases/tag/v0.3.0)
+The table shows medians from three Goose runs per environment with 64 concurrent users, two seconds of warm-up, and five measured seconds per workload. The client ran on the Mac and measured complete HTTP/1.1 responses over loopback or the guest’s forwarded port. All 6,089,368 measured responses returned HTTP 200 and matched the expected bytes. [Per-run measurements](performance-v0.3.0.csv) · [Release artifacts](https://github.com/japka-org/japka/releases/tag/v0.3.0)
 
 | HTTP/1.1 GET | Native req/s | Native p95 (ms) | Container req/s | Container p95 (ms) |
 | --- | ---: | ---: | ---: | ---: |

@@ -90,6 +90,47 @@ pub fn validate_hostname(raw: &str, context: &str) -> io::Result<String> {
     Ok(raw.to_ascii_lowercase())
 }
 
+pub fn validate_host_pattern(raw: &str, context: &str) -> io::Result<String> {
+    if let Some(suffix) = raw.strip_prefix("*.") {
+        let suffix = validate_hostname(suffix, context)?;
+        if suffix.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }) {
+            return Ok(format!("*.{suffix}"));
+        }
+        return Err(io::Error::other(format!(
+            "{context} needs a valid wildcard suffix"
+        )));
+    }
+    validate_hostname(raw, context)
+}
+
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    if let Some(suffix) = pattern.strip_prefix('*') {
+        host.len()
+            .checked_sub(suffix.len())
+            .is_some_and(|boundary| {
+                boundary > 0
+                    && host
+                        .get(boundary..)
+                        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+            })
+    } else {
+        pattern.eq_ignore_ascii_case(host)
+    }
+}
+
+pub fn host_priority(host: Option<&str>) -> (u8, usize) {
+    match host {
+        Some(value) if value.starts_with("*.") => (1, value.len()),
+        Some(_) => (2, 0),
+        None => (0, 0),
+    }
+}
+
 pub fn normalize_path(path: &str) -> std::borrow::Cow<'_, str> {
     if path.starts_with('/')
         && !path.contains("//")
@@ -152,7 +193,7 @@ pub fn load(
             .host
             .as_deref()
             .map(|s| {
-                validate_hostname(s, "route host")
+                validate_host_pattern(s, "route host")
                     .map_err(|e| crate::settings::field_error(format!("routes[{index}].host"), e))
             })
             .transpose()?;
@@ -207,7 +248,7 @@ pub fn load(
     }
     routes.sort_by_key(|r| {
         (
-            std::cmp::Reverse(r.host.is_some()),
+            std::cmp::Reverse(host_priority(r.host.as_deref())),
             std::cmp::Reverse(r.prefix.len()),
         )
     });
@@ -223,9 +264,10 @@ pub fn pick(routes: &[Route], path: &str, host: Option<&Authority>) -> Option<Ar
         .iter()
         .find(|route| {
             path.starts_with(&route.prefix)
-                && route.host.as_ref().is_none_or(|expected| {
-                    host.is_some_and(|h| h.host().eq_ignore_ascii_case(expected))
-                })
+                && route
+                    .host
+                    .as_ref()
+                    .is_none_or(|expected| host.is_some_and(|h| host_matches(expected, h.host())))
         })
         .map(|route| route.pool.clone())
 }

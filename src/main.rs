@@ -1,6 +1,7 @@
 mod access_log;
 mod config_review;
 mod edge;
+mod jpm;
 mod migration;
 mod plain;
 #[cfg(windows)]
@@ -499,6 +500,7 @@ struct Dispatch {
     live: reload::Live,
     default_site: sites::Site,
     stream_chunk: usize,
+    acme_root: Option<PathBuf>,
 }
 
 impl Dispatch {
@@ -506,20 +508,40 @@ impl Dispatch {
     fn handle(&self, req: Request) -> impl Future<Output = Response> + Send + use<> {
         let host_check = routing::validate_host(&req);
         let generation = self.live.borrow();
-        let sni_mismatch = match &host_check {
-            Ok(Some(authority)) => {
-                if let Some(edge::NegotiatedSni(sni)) =
-                    req.extensions().get::<edge::NegotiatedSni>()
-                    && let Some(tls) = &generation.tls
-                {
-                    let req_host = authority.host().to_ascii_lowercase();
-                    tls.named_hosts.contains(&req_host) && sni.as_deref() != Some(req_host.as_str())
+        let authority = host_check.as_ref().ok().and_then(Option::as_ref);
+        let host = authority.map(|authority| authority.host().to_ascii_lowercase());
+        let host_policy = host
+            .as_deref()
+            .and_then(|name| {
+                generation
+                    .jpm_hosts
+                    .iter()
+                    .find(|policy| routing::host_matches(&policy.host, name))
+            })
+            .cloned();
+        let secure = req.extensions().get::<policy::SecureTransport>().is_some();
+        let managed = self.acme_root.is_some();
+        let sni_mismatch = secure
+            && if let Some(name) = host.as_deref() {
+                let has_cert = generation
+                    .tls
+                    .as_ref()
+                    .is_some_and(|tls| tls.has_host(name));
+                let sni = req
+                    .extensions()
+                    .get::<edge::NegotiatedSni>()
+                    .and_then(|sni| sni.0.as_deref());
+                if managed {
+                    !has_cert
+                        || sni != Some(name)
+                        || !host_policy.as_ref().is_some_and(|policy| policy.tls)
                 } else {
-                    false
+                    has_cert && sni != Some(name)
                 }
-            }
-            _ => false,
-        };
+            } else {
+                managed
+            };
+        let acme_root = self.acme_root.clone();
         let pool = routing::pick(
             &generation.routes,
             req.uri().path(),
@@ -548,32 +570,48 @@ impl Dispatch {
         async move {
             if let Err(status) = host_check {
                 error_page(status)
+            } else if !secure
+                && let Some(root) = acme_root
+                && let Some(response) = jpm::acme(&root, req.method(), req.uri().path()).await
+            {
+                response
             } else if sni_mismatch {
                 error_page(StatusCode::MISDIRECTED_REQUEST)
             } else if static_io::has_repeated_condition(req.headers()) {
                 error_page(StatusCode::BAD_REQUEST)
             } else {
-                match target {
-                    Target::Proxy(_)
-                        if req
-                            .extensions()
-                            .get::<plain::Transport>()
-                            .is_some_and(|mode| mode.static_only) =>
-                    {
-                        error_page(StatusCode::NOT_FOUND)
+                let early = host_policy
+                    .as_ref()
+                    .and_then(|policy| policy.respond(secure, host.as_deref(), &req));
+                let mut response = if let Some(response) = early {
+                    response
+                } else {
+                    match target {
+                        Target::Proxy(_)
+                            if req
+                                .extensions()
+                                .get::<plain::Transport>()
+                                .is_some_and(|mode| mode.static_only) =>
+                        {
+                            error_page(StatusCode::NOT_FOUND)
+                        }
+                        Target::Proxy(pool) => proxy(pool, req).await,
+                        Target::Static(site) => {
+                            static_io::serve_static(
+                                site.root,
+                                site.files,
+                                stream_chunk,
+                                site.cache,
+                                req,
+                            )
+                            .await
+                        }
                     }
-                    Target::Proxy(pool) => proxy(pool, req).await,
-                    Target::Static(site) => {
-                        static_io::serve_static(
-                            site.root,
-                            site.files,
-                            stream_chunk,
-                            site.cache,
-                            req,
-                        )
-                        .await
-                    }
+                };
+                if secure && let Some(policy) = &host_policy {
+                    policy.set_hsts(&mut response);
                 }
+                response
             }
         }
     }
@@ -625,6 +663,7 @@ async fn run(
         live: live.clone(),
         default_site,
         stream_chunk,
+        acme_root: env::var_os("JPM_ACME_WEBROOT").map(PathBuf::from),
     });
     let fallback = dispatch.clone();
     let app = Router::new().fallback_service(tower::service_fn(move |req| {

@@ -55,6 +55,8 @@ pub(crate) struct Snapshot {
     pub(crate) routes_source: &'static str,
     pub(crate) tls_source: &'static str,
     pub(crate) routes: Vec<routing::Definition>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) jpm_hosts: BTreeMap<String, Value>,
     pub(crate) sites: BTreeMap<String, String>,
     tls: BTreeMap<String, Value>,
 }
@@ -260,7 +262,14 @@ pub(crate) fn plan(base: &str, candidate: &str) -> io::Result<()> {
             routes.describe("route", &mut review);
             sites.describe("site", &mut review);
             tls.describe("certificate", &mut review);
-            Ok(json!({
+            let host_settings = if before.jpm_hosts.is_empty() && after.jpm_hosts.is_empty() {
+                None
+            } else {
+                let settings = changes(&before.jpm_hosts, &after.jpm_hosts, |host| json!(host));
+                settings.describe("host settings", &mut review);
+                Some(settings)
+            };
+            let mut plan = json!({
                 "status": "valid", "version": env!("CARGO_PKG_VERSION"), "platform": std::env::consts::OS,
                 "target": path_string(&std::path::absolute(base)?)?, "working_directory": path_string(&std::env::current_dir()?)?,
                 "environment_sha256": environment_digest(),
@@ -269,7 +278,11 @@ pub(crate) fn plan(base: &str, candidate: &str) -> io::Result<()> {
                 "sources": {"routes":{"before":before.routes_source,"after":after.routes_source},
                             "tls":{"before":before.tls_source,"after":after.tls_source}},
                 "proxy": proxy, "routes": routes, "sites": sites, "tls": tls
-            }))
+            });
+            if let Some(settings) = host_settings {
+                plan["jpm_hosts"] = json!(settings);
+            }
+            Ok(plan)
         })(),
     )
 }

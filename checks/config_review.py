@@ -107,7 +107,7 @@ def check(work, backend):
                LISTEN=f"127.0.0.1:{port}", TOKIO_WORKER_THREADS="1")
     schema = cli(env, "schema")
     assert catalog["file"]["schema"] == schema and schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"routes", "sites", "tls", "proxy"}
+    assert set(schema["properties"]) == {"routes", "sites", "tls", "proxy", "jpm_hosts"}
     check_proxy_settings(work, env, catalog)
     source = "\n".join(p.read_text() for p in (ROOT / "src").rglob("*.rs") if "config_review" not in p.parts)
     referenced = set(re.findall(r'"(JAPKA_[A-Z0-9_]+)"', source))

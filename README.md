@@ -2,7 +2,7 @@
 
 Japka is a web server, reverse proxy, and load balancer written in Rust. It can serve your website from disk and forward requests under `/api/` to your application. When the application runs on several backends, Japka distributes requests across them.
 
-[Project website](https://japka-rs.github.io/japka/) · [Operator guides](https://japka-rs.github.io/japka/docs/)
+[Project website](https://japka.org/) · [Operator guides](https://japka.org/docs/)
 
 - **Routing and protocols.** Route by hostname and path, serve HTTPS over HTTP/2 or HTTP/3, and proxy WebSocket connections.
 - **Health checks and reloads.** Send traffic to healthy backends and update routes and certificates on Unix while existing requests finish.

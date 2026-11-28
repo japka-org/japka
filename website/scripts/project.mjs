@@ -2,7 +2,7 @@ export const repository = "https://github.com/japka-rs/japka";
 export const address = new URL(
   process.env.READTHEDOCS_CANONICAL_URL ||
     process.env.JAPKA_SITE_URL ||
-    "https://japka-rs.github.io/japka/",
+    "https://japka.org/",
 );
 export const base = address.pathname.replace(/\/?$/, "/");
 export const imageAlt =

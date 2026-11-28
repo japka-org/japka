@@ -184,12 +184,21 @@ const guides = [
         class="frame highlights"
         aria-label="Performance and configuration review"
       >
-        <a href={docs + "performance/#fixed-upstream-comparison"}>
-          <strong>96.2% <small>of NGINX throughput</small></strong>
-          <span
-            >Japka’s fixed upstream pool reached 0.845 ms p95 latency in the
-            native 4 KiB HTTP/1.1 proxy benchmark on an M4 Mac mini.</span
-          >
+        <a href={docs + "performance/#native-macos-and-apple-containers"}>
+          <strong>M4 Mac mini <small>· 16 GB RAM</small></strong>
+          <span>4 KiB HTTP/1.1 responses on native macOS, with 64 concurrent users.</span>
+          <dl class="flex flex-wrap gap-x-6 gap-y-2 py-1 tabular-nums">
+            <div>
+              <dt class="text-sm font-medium">Static file GET</dt>
+              <dd><b>139,020</b> req/s</dd>
+              <dd class="text-sm text-[var(--quiet)]">0.564 ms p95</dd>
+            </div>
+            <div>
+              <dt class="text-sm font-medium">Proxy GET</dt>
+              <dd><b>76,033</b> req/s</dd>
+              <dd class="text-sm text-[var(--quiet)]">0.988 ms p95</dd>
+            </div>
+          </dl>
           <span class="detail-link"
             >Benchmark setup <ArrowUpRight size={14} /></span
           >

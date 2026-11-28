@@ -3,3 +3,8 @@
 /dist/
 /src/content/docs/
 /public/generated/
+/public/AGENTS.md
+/public/llms.txt
+/public/docs/
+/public/llms-full.txt
+/public/robots.txt

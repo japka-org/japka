@@ -26,8 +26,14 @@ const methods = [
   },
 ];
 
-function Commands({ lines }: { lines: string[] }) {
-  const [feedback, setFeedback] = useState("Copy");
+function Commands({
+  lines,
+  label = "Copy",
+}: {
+  lines: string[];
+  label?: string;
+}) {
+  const [feedback, setFeedback] = useState(label);
   const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(reset.current), []);
   async function copy() {
@@ -38,7 +44,7 @@ function Commands({ lines }: { lines: string[] }) {
       setFeedback("Select to copy");
     }
     clearTimeout(reset.current);
-    reset.current = setTimeout(() => setFeedback("Copy"), 2200);
+    reset.current = setTimeout(() => setFeedback(label), 2200);
   }
   return (
     <div className="command-block">
@@ -59,12 +65,18 @@ function Commands({ lines }: { lines: string[] }) {
   );
 }
 
-export default function Install() {
+export default function Install({
+  prompt,
+  indexUrl,
+}: {
+  prompt: string;
+  indexUrl: string;
+}) {
   return (
     <Tabs defaultValue="Cargo" className="install">
       <div className="terminal-bar">
         <span>
-          <Terminal size={17} aria-hidden="true" /> Terminal
+          <Terminal size={17} aria-hidden="true" /> Quickstart
         </span>
         <TabsList aria-label="Installation method" className="method-list">
           {methods.map(({ name }) => (
@@ -72,6 +84,7 @@ export default function Install() {
               {name}
             </TabsTrigger>
           ))}
+          <TabsTrigger value="agent">AI agent</TabsTrigger>
         </TabsList>
       </div>
       {methods.map(({ name, prerequisite, commands, result }) => (
@@ -86,6 +99,13 @@ export default function Install() {
           </div>
         </TabsContent>
       ))}
+      <TabsContent value="agent" className="terminal-body agent-setup">
+        <p>Paste this prompt into your coding agent.</p>
+        <Commands lines={[prompt]} label="Copy prompt" />
+        <a className="agent-index" href={indexUrl}>
+          Read the agent documentation index
+        </a>
+      </TabsContent>
     </Tabs>
   );
 }

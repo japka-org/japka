@@ -106,6 +106,7 @@ def check(work, backend):
     env.update(DOCUMENT_ROOT=str(work / "public"), JAPKA_CONFIG=str(base), RILL_ROUTES=json.dumps([inherited]),
                LISTEN=f"127.0.0.1:{port}", TOKIO_WORKER_THREADS="1")
     schema = cli(env, "schema")
+    assert schema == json.loads((ROOT / "docs/config.schema.json").read_text()), "Refresh docs/config.schema.json with japka config schema"
     assert catalog["file"]["schema"] == schema and schema["additionalProperties"] is False
     assert set(schema["properties"]) == {"routes", "sites", "tls", "proxy", "jpm_hosts"}
     check_proxy_settings(work, env, catalog)

@@ -27,7 +27,7 @@ export const guides = [
   [
     "config-review",
     "Configuration review",
-    "Validate a proposed change, review its plan, and verify the deployment.",
+    "Compare a candidate with japka config plan and verify the approved deployment.",
   ],
   [
     "reload",
@@ -68,4 +68,15 @@ export const guides = [
 
 export function guidePath(name) {
   return name === "README" ? "docs/" : `docs/${name}/`;
+}
+
+export function localizeAgentLinks(text) {
+  return text.replace(
+    /https:\/\/japka\.org\/(AGENTS\.md|llms\.txt)/g,
+    (_, file) => new URL(base + file, address).href,
+  );
+}
+
+export function markdownPath(name) {
+  return "docs/" + (name === "README" ? "index" : name) + ".md";
 }

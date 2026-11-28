@@ -3,7 +3,9 @@
 from functools import partial
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -28,8 +30,12 @@ class Page(HTMLParser):
                 self.links.append(attrs[key])
         if tag == "meta":
             self.meta[attrs.get("property") or attrs.get("name")] = attrs.get("content")
-        if tag == "link" and attrs.get("rel") == "canonical":
-            self.meta["canonical"] = attrs["href"]
+        if tag == "link":
+            rel = attrs.get("rel")
+            if rel in ("canonical", "describedby"):
+                self.meta[rel] = attrs["href"]
+            if rel == "alternate" and attrs.get("type") == "text/markdown":
+                self.meta["markdown"] = attrs["href"]
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -53,6 +59,11 @@ def check(origin, site, dist):
         assert page.meta["canonical"] == page.meta["og:url"] == absolute, (route, page.meta)
         assert page.meta["twitter:card"] == "summary_large_image"
         page.links.append(page.meta["og:image"])
+        assert page.meta["describedby"] == base + "llms.txt"
+        if route.startswith(base + "docs/"):
+            raw = (route.rstrip("/") + ".md") if folder != "docs" else route + "index.md"
+            assert page.meta["markdown"] == raw, route
+    assert len({page.meta["og:image"] for page in pages.values()}) == len(pages)
     for route, page in pages.items():
         for href in page.links:
             link = urlsplit(urljoin(site._replace(path=route).geturl(), href))
@@ -67,6 +78,43 @@ def check(origin, site, dist):
                 assert unquote(link.fragment) in pages[link.path].ids, (route, href, "missing anchor")
     with urlopen(origin + base + "pagefind/pagefind.js") as response:
         assert response.status == 200
+    with urlopen(origin + base + "llms.txt") as response:
+        index = response.read().decode()
+    assert index.startswith("# Japka\n")
+    guides = re.findall(r"^- \[.*?\]\(([^)]+)\)", index, re.M)
+    published = {base + file.relative_to(dist).as_posix() for file in (dist / "docs").glob("*.md")}
+    paths = {urlsplit(url).path for url in guides}
+    assert published and paths == published | {base + name for name in ("AGENTS.md", "llms-full.txt", "generated/config.schema.json")}
+    with urlopen(origin + base + "llms-full.txt") as response:
+        bundle = response.read().decode()
+    for url in guides:
+        link = urlsplit(url)
+        assert link.scheme == site.scheme and link.netloc == site.netloc and link.path.startswith(base), url
+        with urlopen(origin + link.path) as response:
+            source = response.read().decode()
+        if link.path.endswith(".json"):
+            assert json.loads(source)["title"] == "FileConfig"
+            continue
+        assert source.startswith("# "), (url, "expected Markdown")
+        if link.path in published:
+            assert source in bundle, (url, "guide missing from bundle")
+        if link.fragment:
+            html = link.path.removesuffix(".md") + "/"
+            assert link.fragment in pages[html].ids, url
+        prose = re.sub(r"^```.*?^```[ \t]*$", "", source, flags=re.M | re.S)
+        for href in re.findall(r"\]\(([^)\s]+)\)", prose):
+            link = urlsplit(urljoin(url, href))
+            if link.netloc == site.netloc and link.path not in visited:
+                assert link.path.startswith(base), (url, href)
+                with urlopen(origin + link.path) as response:
+                    assert response.status == 200, (url, href)
+                visited.add(link.path)
+    with urlopen(origin + base + "robots.txt") as response:
+        robots = response.read().decode().splitlines()
+    assert "User-agent: *" in robots and "Allow: " + base in robots
+    assert "Sitemap: " + site._replace(path=base + "sitemap.xml").geturl() in robots
+    with urlopen(origin + base + "sitemap.xml") as response:
+        assert response.read() == (dist / "sitemap-index.xml").read_bytes()
     print(f"{len(pages)} pages and {len(visited)} internal targets verified at {base}")
 
 

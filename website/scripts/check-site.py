@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import unquote, urljoin, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 class Page(HTMLParser):
@@ -71,12 +71,12 @@ def check(origin, site, dist):
                 continue
             assert link.path.startswith(base), (route, href, "outside site prefix")
             if link.path not in visited:
-                with urlopen(origin + link.path) as response:
+                with urlopen(Request(origin + link.path, method="HEAD")) as response:
                     assert response.status == 200, (route, href)
                 visited.add(link.path)
             if link.fragment and link.path in pages:
                 assert unquote(link.fragment) in pages[link.path].ids, (route, href, "missing anchor")
-    with urlopen(origin + base + "pagefind/pagefind.js") as response:
+    with urlopen(Request(origin + base + "pagefind/pagefind.js", method="HEAD")) as response:
         assert response.status == 200
     with urlopen(origin + base + "llms.txt") as response:
         index = response.read().decode()
@@ -106,7 +106,7 @@ def check(origin, site, dist):
             link = urlsplit(urljoin(url, href))
             if link.netloc == site.netloc and link.path not in visited:
                 assert link.path.startswith(base), (url, href)
-                with urlopen(origin + link.path) as response:
+                with urlopen(Request(origin + link.path, method="HEAD")) as response:
                     assert response.status == 200, (url, href)
                 visited.add(link.path)
     with urlopen(origin + base + "robots.txt") as response:

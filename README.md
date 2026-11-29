@@ -61,7 +61,7 @@ Japka 0.3.0 served 4 KiB HTTP/1.1 responses on native macOS with 64 concurrent u
 | Static file GET | 139,020 | 0.564 ms |
 | Proxy GET | 76,033 | 0.988 ms |
 
-[Benchmark setup and raw measurements](https://japka.org/docs/performance/#native-macos-and-apple-containers)
+[Benchmark setup and raw measurements](https://japka.org/docs/performance/#native-macos-and-apple-containers) · [Memory and hit rates for concurrent proxy cache misses](docs/performance.md#memory-used-by-pending-cache-misses)
 
 [Documentation](https://japka.org/docs/) · [Contributor skills and repository map](tools/README.md) · [MIT license](LICENSE)
 

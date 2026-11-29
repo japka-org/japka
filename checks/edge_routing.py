@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection, HTTPResponse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -26,7 +26,9 @@ from sendfile import LARGE, read_exact_body, read_head, request
 REUSE_PAUSE = 0.02
 LARGE_PATH = "/large.txt"
 RELOAD_ROUTE = "/h3-reload/check"
-QUINN_H3 = b"Japka HTTP/3 backend: Quinn"
+ALT_SVC_ROUTE = "/api/edge-alt-svc"
+IP_POLICY_ROUTE = "/api/edge-ip-policy"
+HAS_QUICHE = sys.platform in ("darwin", "linux", "win32")
 QUICHE_H3 = b"Japka HTTP/3 backend: quiche"
 QUICHE_DRAIN = b"draining quiche"
 
@@ -38,21 +40,33 @@ class EdgeOrigin(Origin):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
+        if self.path == IP_POLICY_ROUTE:
+            self.server.h3_policy_requests.put(self.path)
+        if self.path == ALT_SVC_ROUTE:
+            self.send_response(200)
+            self.send_header("Alt-Svc", 'h3=":12345", h2=":23456"')
+            self.send_header("Alt-Svc", 'h3-29=":34567"')
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
         if self.path == "/api/split":
             return StreamingOrigin.do_GET(self)
         if self.path == "/api/edge-trailers":
             from edge import send_stream
 
             return send_stream(self.connection, self.server.h3_release)
+        if self.path == "/api/drain":
+            return self.incomplete_response(timeout=None)
         if self.path != "/api/cancel":
             return super().do_GET()
         self.incomplete_response()
 
-    def incomplete_response(self):
+    def incomplete_response(self, timeout=5):
         # Leave the body incomplete so an upstream close proves cancellation.
         self.connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfirst")
         self.close_connection = True
-        self.connection.settimeout(5)
+        self.connection.settimeout(timeout)
         try:
             closed = self.connection.recv(1) == b""
         except ConnectionResetError:
@@ -133,11 +147,139 @@ async def check_h3_routes_reload(proc, log, path, config, port, cert, upstream):
             headers, body, _ = await client.request(port, RELOAD_ROUTE)
             assert (headers[b":status"], body) == (b"200", f"healthy {RELOAD_ROUTE}".encode())
             changes = log.read_bytes()[offset:]
-            assert QUICHE_H3 not in changes and QUINN_H3 not in changes and QUICHE_DRAIN not in changes, changes
+            assert QUICHE_H3 not in changes and QUICHE_DRAIN not in changes, changes
 
 
 def wait_for_h3_backend(proc, log, marker, offset=0):
     wait_until(proc, log, marker, lambda: marker in log.read_bytes()[offset:])
+
+
+@contextmanager
+def h2_connection(port, cert, hostname):
+    from h2.config import H2Configuration
+    from h2.connection import H2Connection
+    from h2.events import ConnectionTerminated, DataReceived, ResponseReceived, StreamEnded, StreamReset
+
+    trust = ssl.create_default_context(cafile=str(cert))
+    trust.set_alpn_protocols(["h2"])
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+        with trust.wrap_socket(raw, server_hostname=hostname) as client:
+            assert client.selected_alpn_protocol() == "h2"
+            protocol = H2Connection(config=H2Configuration(header_encoding="ascii"))
+            protocol.initiate_connection()
+            client.sendall(protocol.data_to_send())
+
+            def get(path):
+                stream = protocol.get_next_available_stream_id()
+                protocol.send_headers(stream, [
+                    (":method", "GET"), (":scheme", "https"), (":authority", hostname), (":path", path),
+                ], end_stream=True)
+                client.sendall(protocol.data_to_send())
+                headers, body = None, bytearray()
+                ended = False
+                while not ended:
+                    data = client.recv(65536)
+                    assert data, "H2 connection closed before the response completed"
+                    for event in protocol.receive_data(data):
+                        assert not isinstance(event, (ConnectionTerminated, StreamReset)), event
+                        if isinstance(event, ResponseReceived):
+                            headers = event.headers
+                        if isinstance(event, DataReceived):
+                            body.extend(event.data)
+                            protocol.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                        if isinstance(event, StreamEnded):
+                            ended = True
+                    client.sendall(protocol.data_to_send())
+                assert headers is not None
+                return headers, bytes(body)
+
+            yield get
+
+
+def check_h2_alt_svc(get, port=None):
+    headers, body = get(ALT_SVC_ROUTE)
+    assert (dict(headers)[":status"], body) == ("200", b"ok")
+    alternatives = [value for name, value in headers if name == "alt-svc"]
+    assert alternatives == ([] if port is None else [f'h3=":{port}"']), alternatives
+
+
+def udp_available(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        try:
+            udp.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+        return True
+
+
+async def check_h3_disconnect(port, cert, backend):
+    from edge import verified_h3
+
+    class Disconnected(Exception):
+        pass
+
+    backend.cancelled.clear()
+    async with asyncio.timeout(10):
+        async with verified_h3(port, cert, "default.test") as client:
+            async def disconnect(data):
+                assert data == b"first", data
+                client.close()
+                raise Disconnected
+
+            try:
+                await client.request(port, "/api/cancel", on_data=disconnect)
+            except Disconnected:
+                pass
+            else:
+                raise AssertionError("HTTP/3 client did not disconnect mid-response")
+        assert await asyncio.to_thread(backend.cancelled.wait, 3), "QUIC disconnect did not cancel the upstream body"
+
+
+async def check_h3_bounded_drain(port, cert, backend, reload_certificate, get):
+    from edge import verified_h3
+
+    class Drained(Exception):
+        pass
+
+    backend.cancelled.clear()
+    async with asyncio.timeout(25):
+        async with verified_h3(port, cert, "default.test") as client:
+            async def while_stalled(data):
+                assert data == b"first", data
+                await asyncio.to_thread(reload_certificate)
+                await asyncio.to_thread(check_h2_alt_svc, get)
+                assert not backend.cancelled.is_set(), "old origin closed before the H2 check during drain"
+                # Keep the QUIC client open until Japka closes the old origin.
+                assert await asyncio.to_thread(backend.cancelled.wait, 12), "quiche drain left the old origin open"
+                raise Drained
+
+            try:
+                await client.request(port, "/api/drain", on_data=while_stalled)
+            except Drained:
+                pass
+            else:
+                raise AssertionError("stalled HTTP/3 response unexpectedly completed")
+
+
+async def h3_ip_policy_response(port, cert):
+    from edge import verified_h3
+
+    async with asyncio.timeout(15):
+        async with verified_h3(port, cert, "default.test") as client:
+            headers, body, _ = await client.request(port, IP_POLICY_ROUTE)
+            return headers[b":status"], body
+
+
+def check_h3_ip_denied(port, cert, backend, env, log):
+    with log.open("w") as stderr:
+        proc = subprocess.Popen([JAPKA], env=dict(env, DENY_IPS="127.0.0.1"), stderr=stderr)
+        try:
+            wait_for_h3_backend(proc, log, QUICHE_H3)
+            status, _ = asyncio.run(h3_ip_policy_response(port, cert))
+            assert status == b"403", status
+        finally:
+            stop(proc)
+    assert backend.h3_policy_requests.empty(), "denied HTTP/3 request reached the origin"
 
 
 def check_default_h3(root, backend, *, file_config=False, smoke=False):
@@ -146,11 +288,11 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
     initial = certificate(root, f"{source}-initial", "default.test")
     upstream = f"127.0.0.1:{backend.server_port}"
     env = dict(os.environ, LISTEN=f"127.0.0.1:{plain}", TLS_LISTEN=f"127.0.0.1:{secure}",
-               DOCUMENT_ROOT=str(root), COMPRESS="0", UPSTREAMS=upstream)
+               DOCUMENT_ROOT=str(root), COMPRESS="0", UPSTREAMS=upstream, ALLOW_IPS="127.0.0.1")
     for suffix in ("CONFIG", "ROUTES", "HTTPS_REDIRECT"):
         env.pop(f"JAPKA_{suffix}", None)
-        env.pop(f"RILL_{suffix}", None)
     env.pop("JPM_ACME_WEBROOT", None)
+    env.pop("DENY_IPS", None)
     if file_config:
         path = root / "default-h3.json"
         config = {"tls": initial}
@@ -163,15 +305,25 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
         cert.write_bytes((root / initial["cert"]).read_bytes())
         key.write_bytes((root / initial["key"]).read_bytes())
         env.update(TLS_CERT=str(cert), TLS_KEY=str(key))
+    if HAS_QUICHE and not file_config:
+        check_h3_ip_denied(secure, root / initial["cert"], backend, env, root / "h3-denied.log")
     log = root / f"{source}-h3.log"
-    uses_quiche = sys.platform in ("darwin", "linux", "win32")
-    initial_backend = QUICHE_H3 if uses_quiche else QUINN_H3
     with log.open("w") as stderr:
         proc = subprocess.Popen([JAPKA], env=env, stderr=stderr)
         try:
             wait_until(proc, log, f"{source} default H3 listening", lambda: listening(secure))
-            wait_for_h3_backend(proc, log, initial_backend)
+            if not HAS_QUICHE:
+                with h2_connection(secure, root / initial["cert"], "default.test") as get:
+                    check_h2_alt_svc(get)
+                assert udp_available(secure)
+                return
+            wait_for_h3_backend(proc, log, QUICHE_H3)
             asyncio.run(check_h3(secure, "default.test", root / initial["cert"], backend.h3_release))
+            asyncio.run(check_h3_disconnect(secure, root / initial["cert"], backend))
+            if not file_config:
+                status, body = asyncio.run(h3_ip_policy_response(secure, root / initial["cert"]))
+                assert (status, body) == (b"200", f"healthy {IP_POLICY_ROUTE}".encode())
+                assert backend.h3_policy_requests.get_nowait() == IP_POLICY_ROUTE
             if smoke:
                 return
             rotated = certificate(root, f"{source}-rotated", "default.test")
@@ -187,10 +339,9 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
                 if file_config:
                     publish(path, config)
                 reload(proc, log, b"configuration reloaded")
-                if uses_quiche:
-                    wait_for_h3_backend(proc, log, QUICHE_DRAIN, offset)
+                wait_for_h3_backend(proc, log, QUICHE_DRAIN, offset)
 
-            if file_config and uses_quiche:
+            if file_config:
                 # Keep the old request in flight until the server starts draining.
                 try:
                     asyncio.run(check_h3(
@@ -199,21 +350,59 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
                     ))
                 except TimeoutError as error:
                     raise AssertionError("old HTTP/3 response timed out during certificate rotation") from error
-            else:
-                reload_certificate()
-            if uses_quiche:
                 wait_for_h3_backend(proc, log, QUICHE_H3, offset)
-            asyncio.run(check_h3(secure, "default.test", root / rotated["cert"], route=file_config))
+                asyncio.run(check_h3(secure, "default.test", root / rotated["cert"], route=True))
+            else:
+                with h2_connection(secure, root / initial["cert"], "default.test") as get:
+                    check_h2_alt_svc(get, secure)
+                    asyncio.run(check_h3_bounded_drain(
+                        secure, root / initial["cert"], backend, reload_certificate, get,
+                    ))
+                    wait_for_h3_backend(proc, log, QUICHE_H3, offset)
+                    asyncio.run(check_h3(secure, "default.test", root / rotated["cert"]))
+                    check_h2_alt_svc(get, secure)
             if file_config:
                 named = certificate(root, "file-added-name", "site.test")
-                config["tls"]["hosts"] = [dict(named, host="site.test")]
-                publish(path, config)
-                offset = log.stat().st_size
-                reload(proc, log, b"configuration reloaded")
-                if uses_quiche:
-                    wait_for_h3_backend(proc, log, QUICHE_DRAIN, offset)
-                    wait_for_h3_backend(proc, log, QUINN_H3, offset)
-                asyncio.run(check_h3(secure, "site.test", root / named["cert"], route=True))
+                # Keep this exact connection open through every transition.
+                with h2_connection(secure, root / rotated["cert"], "default.test") as get:
+                    check_h2_alt_svc(get, secure)
+                    def use_named():
+                        config["tls"]["hosts"] = [dict(named, host="site.test")]
+                        publish(path, config)
+                        reload(proc, log, b"configuration reloaded")
+                        check_h2_alt_svc(get)
+                        wait_until(proc, log, "named fallback released the QUIC socket",
+                                   lambda: udp_available(secure))
+
+                    use_named()
+                    with h2_connection(secure, root / named["cert"], "site.test") as named_get:
+                        check_h2_alt_svc(named_get)
+
+                    del config["tls"]["hosts"]
+                    publish(path, config)
+                    offset = log.stat().st_size
+                    reload(proc, log, b"configuration reloaded")
+                    wait_for_h3_backend(proc, log, QUICHE_H3, offset)
+                    check_h2_alt_svc(get, secure)
+                    asyncio.run(check_h3(secure, "default.test", root / rotated["cert"], route=True))
+
+                    use_named()
+                    del config["tls"]["hosts"]
+                    publish(path, config)
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as held:
+                        held.bind(("127.0.0.1", secure))
+                        offset = log.stat().st_size
+                        reload(proc, log, b"configuration reloaded")
+                        wait_for_h3_backend(proc, log, b"could not initialize quiche", offset)
+                        check_h2_alt_svc(get)
+                        with h2_connection(secure, root / rotated["cert"], "default.test") as new_get:
+                            check_h2_alt_svc(new_get)
+
+                    offset = log.stat().st_size
+                    reload(proc, log, b"configuration reloaded")
+                    wait_for_h3_backend(proc, log, QUICHE_H3, offset)
+                    check_h2_alt_svc(get, secure)
+                    asyncio.run(check_h3(secure, "default.test", root / rotated["cert"], route=True))
         finally:
             stop(proc)
 
@@ -367,23 +556,57 @@ def check_tls_http1_reuse(port, trust, root, backend):
     with ExitStack() as stack:
         client, reader = connect(stack)
         client.sendall(request("GET", path, {"Host": name, "X-Large": "x" * (70 * 1024)}))
-        read_exact_body(reader, read_head(reader), contents)
+        read_head(reader, 431)
 
-    with ExitStack() as stack:
-        client, _ = connect(stack)
-        start = time.monotonic()
-        # The 15-second header deadline starts after the previous response and must
-        # keep running when only part of the next request arrives.
-        time.sleep(8)
-        client.sendall(get[:-1])
-        client.settimeout(20 - (time.monotonic() - start))
-        with client.makefile("rb") as reader:
-            status = reader.readline()
+    def head_deadline():
+        with ExitStack() as stack:
+            client, reader = connect(stack)
+            time.sleep(8)  # Time spent idle before the first byte is separate.
+            start = time.monotonic()
+            client.sendall(get[:-2])
+            time.sleep(8)
+            client.sendall(get[-2:-1])
+            client.settimeout(20 - (time.monotonic() - start))
+            read_head(reader, 408)
+            elapsed = time.monotonic() - start
+            assert 13 <= elapsed <= 20, f"TLS header timeout after {elapsed:.2f}s"
+
+    def keep_alive_deadline():
+        with ExitStack() as stack:
+            client, reader = connect(stack)
+            client.settimeout(20)
+            start = time.monotonic()
+            assert reader.read(1) == b"", "idle TLS connection returned a response"
+            elapsed = time.monotonic() - start
+            assert 13 <= elapsed <= 20, f"TLS keep-alive timeout after {elapsed:.2f}s"
+
+    def body_deadline():
+        with ExitStack() as stack:
+            progressing, reader = connect(stack)
+            stalled, stalled_reader = connect(stack)
+            upload = b"body progress renews its own socket read deadline"
+            head = request("POST", "/upload/echo", {"Host": name, "Content-Length": str(len(upload))})
+            for client in (progressing, stalled):
+                client.sendall(head + upload[:7])
+            # The upload outlasts both the head deadline and one body-read interval.
+            time.sleep(16)
+            progressing.sendall(upload[7:14])
+            time.sleep(16)
+            progressing.sendall(upload[14:] + get)
+            read_exact_body(reader, read_head(reader), upload)
+            read_exact_body(reader, read_head(reader), contents)
+            # The stalled request did not deliver a complete response or keep the socket open.
+            status = stalled_reader.readline()
             if status:
-                assert status.startswith(b"HTTP/1.1 408 "), status
-                reader.read()  # Wait for EOF after the timeout response.
-        elapsed = time.monotonic() - start
-        assert 13 <= elapsed <= 20, f"TLS header timeout after {elapsed:.2f}s"
+                assert status.startswith((b"HTTP/1.1 408 ", b"HTTP/1.1 502 ")), status
+                stalled_reader.read()
+
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        head_check = tasks.submit(head_deadline)
+        idle_check = tasks.submit(keep_alive_deadline)
+        body_deadline()
+        head_check.result()
+        idle_check.result()
 
 
 def check_tls_truncated_upload(port, trust, backend, header, value, partial):
@@ -403,7 +626,7 @@ def check_tls_truncated_upload(port, trust, backend, header, value, partial):
             assert closed.wait(3), f"upstream still open after TLS close_notify truncated {header} upload"
 
 
-def check(root, backend, refused, http3):
+def check(root, backend, refused):
     plain, secure = free_port(), free_port()
     default = certificate(root, "default", "default.test")
     named = certificate(root, "site", "site.test")
@@ -431,6 +654,7 @@ def check(root, backend, refused, http3):
             cert = conn.sock.getpeercert(binary_form=True)
             conn.request(method, target, body=body, headers={"Host": host})
             response = conn.getresponse()
+            assert response.getheader("Alt-Svc") is None
             return cert, response.status, response.read()
         finally:
             conn.close()
@@ -452,22 +676,17 @@ def check(root, backend, refused, http3):
             assert tls_request("default.test")[0] != first
             assert tls_request("site.test", "POST", "/post/write", b"data")[1] == 502
             assert tls_request("site.test", "GET", "/body/read", b"data")[1] == 502
-            if http3:
-                wait_for_h3_backend(proc, log, QUINN_H3)
-                asyncio.run(check_h3(secure, "site.test", root / named["cert"], backend.h3_release))
+            assert tls_request("site.test", target=ALT_SVC_ROUTE)[1:] == (200, b"ok")
+            assert udp_available(secure)
             config["tls"]["hosts"] = [dict(rotated, host="site.test")]
             publish(path, config)
             reload(proc, log, b"configuration reloaded")
-            if http3:
-                asyncio.run(check_h3(secure, "site.test", root / rotated["cert"]))
             second = tls_request("site.test")[0]
             assert second != first
             config["tls"]["hosts"][0]["key"] = default["key"]
             publish(path, config)
             reload(proc, log, b"reload rejected")
             assert tls_request("site.test")[0] == second
-            if http3:
-                asyncio.run(check_h3(secure, "site.test", root / rotated["cert"]))
             check_tls_static(secure, trust)
             check_tls_truncated_upload(secure, trust, backend, "Content-Length", "100", b"x")
             check_tls_truncated_upload(secure, trust, backend, "Transfer-Encoding", "chunked", b"1\r\nx\r\n")
@@ -572,6 +791,7 @@ def check_managed_hosts(root, backend):
             assert status == 308 and headers["Location"] == "https://target.test/shop?q=1"
             status, headers, body, first, ticket, reused = secure_request(name, name)
             assert status == 200 and body == b"healthy /shop" and headers["Strict-Transport-Security"]
+            assert headers["Alt-Svc"] is None and udp_available(secure)
             assert first == der(wildcard)
             assert not reused and ticket.has_ticket, "initial TLS 1.3 exchange did not yield a ticket"
             status, _, body, cert, next_ticket, reused = secure_request(name, name, session=ticket)
@@ -612,7 +832,7 @@ def check_managed_hosts(root, backend):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--http3", action="store_true", help="check default and named HTTP/3 listeners using aioquic")
+    mode.add_argument("--http3", action="store_true", help="check quiche, named TCP fallback and live H2/H3 transitions")
     mode.add_argument("--http3-smoke", action="store_true", help="check default HTTP/3 without Unix reload signals")
     args = parser.parse_args()
     with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), EdgeOrigin) as backend:
@@ -622,6 +842,7 @@ if __name__ == "__main__":
         backend.release, backend.cancelled = Event(), Event()
         backend.truncated_uploads = Queue()
         backend.h3_release = Event()
+        backend.h3_policy_requests = Queue()
         Thread(target=backend.serve_forever, daemon=True).start()
         try:
             if args.http3_smoke:
@@ -630,7 +851,7 @@ if __name__ == "__main__":
                 with socket.socket() as refused:
                     # Reserve a non-listening port returning ECONNREFUSED on macOS.
                     refused.connect(backend.server_address)
-                    check(root, backend, refused.getsockname()[1], args.http3)
+                    check(root, backend, refused.getsockname()[1])
                 check_managed_hosts(root, backend)
             if args.http3:
                 check_default_h3(root, backend)
@@ -641,7 +862,9 @@ if __name__ == "__main__":
         print("HTTPS redirects, SNI selection and rotation, rollback, and connect-error failover passed.")
         print("HTTPS HTTP/1.1 reuse, static framing and fallback, uploads, streaming, cancellation and timeouts passed.")
         print("Managed hosts, concurrent SNI selection, TLS 1.3 resumption, ACME tokens and live rotation passed.")
-    if args.http3 or args.http3_smoke:
-        print("HTTP/3 static delivery, proxy streaming and trailers passed.")
-    if args.http3:
-        print("HTTP/3 environment and JSON defaults, route reload, certificate rotation and named fallback passed.")
+    if (args.http3 or args.http3_smoke) and HAS_QUICHE:
+        print("HTTP/3 static delivery, IP policy, proxy streaming, trailers and disconnect cancellation passed.")
+    if args.http3 and HAS_QUICHE:
+        print("HTTP/3 graceful and bounded rotation, named fallback, UDP contention and reused-H2 Alt-Svc passed.")
+    if (args.http3 or args.http3_smoke) and not HAS_QUICHE:
+        print("HTTP/2 fallback suppressed Alt-Svc and left UDP unbound.")

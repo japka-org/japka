@@ -1,23 +1,31 @@
-use super::{CertificateDer, Credentials, MAX_H3_HEADER_BYTES, h3_response_head, serve_h3_quinn};
-use axum::{Router, body::Body, http::Method};
-use http_kit_h3::{ConnectionInfo, Server, ServerConfig};
-use http_kit_io::{
-    FromStd,
-    tokio::{Tokio, UdpSocket},
+use super::{CertificateDer, NegotiatedSni, normalize_headers};
+use crate::reload::Live;
+use axum::{
+    Router,
+    body::{Body, HttpBody},
+    http::{
+        Method, StatusCode,
+        header::{CONTENT_LENGTH, DATE},
+    },
 };
+use http_kit_h3::{ConnectionInfo, Server, ServerConfig};
+use http_kit_io::{FromStd, tokio::Tokio};
 use std::{
     future::pending,
     io, net,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
+use tokio::sync::{oneshot, watch};
 use tower::ServiceExt;
 
+const MAX_H3_HEADER_BYTES: u64 = 64 * 1024;
 const ROTATION_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+type Chain = Arc<[CertificateDer<'static>]>;
 
 pub(super) struct Identity {
-    chain: Arc<[CertificateDer<'static>]>,
-    // Consume the encoded key when the generation is selected for serving.
+    chain: Chain,
+    // The endpoint consumes the PEM after selecting this generation.
     pem: Mutex<Option<http_kit_h3::Identity>>,
 }
 
@@ -28,128 +36,143 @@ impl Identity {
             pem: Mutex::new(Some(http_kit_h3::Identity::from_pem(cert, key))),
         }
     }
-
-    pub(super) fn discard_pem(&self) {
-        self.pem.lock().unwrap().take();
-    }
 }
 
 pub(super) struct Endpoint {
-    socket: net::UdpSocket,
-    active: Active,
-}
-
-struct Active {
-    server: Server<UdpSocket, Tokio>,
-    chain: Arc<[CertificateDer<'static>]>,
-}
-
-impl Active {
-    fn new(socket: &net::UdpSocket, identity: &Identity) -> io::Result<Self> {
-        let pem = identity
-            .pem
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| io::Error::other("missing HTTP/3 certificate material"))?;
-        let config = ServerConfig::new(pem, MAX_H3_HEADER_BYTES);
-        let quiche_socket = Tokio.udp_socket(socket.try_clone()?)?;
-        let server = Server::new(quiche_socket, Tokio, &config).map_err(io::Error::other)?;
-        Ok(Self {
-            server,
-            chain: identity.chain.clone(),
-        })
-    }
-
-    async fn serve_until_rotation(
-        self,
-        app: &Router,
-        live: &mut crate::reload::Live,
-    ) -> io::Result<()> {
-        eprintln!("Japka HTTP/3 backend: quiche");
-        let service = |request| request_on_fixed_identity(request, app.clone());
-        let (drain, shutdown) = tokio::sync::oneshot::channel();
-        let serve = self.server.serve_until(&service, async {
-            let _ = shutdown.await;
-        });
-        tokio::pin!(serve);
-        tokio::select! {
-            biased;
-            () = identity_changed(live, &self.chain) => {}
-            result = &mut serve => return result.map_err(io::Error::other),
-        }
-        eprintln!("Japka HTTP/3 certificate changed; draining quiche");
-        let _ = drain.send(());
-        if let Ok(result) = tokio::time::timeout(ROTATION_DRAIN_TIMEOUT, &mut serve).await {
-            result.map_err(io::Error::other)?;
-        }
-        Ok(())
-    }
-}
-
-async fn identity_changed(live: &mut crate::reload::Live, chain: &[CertificateDer<'static>]) {
-    loop {
-        {
-            let generation = live.borrow_and_update();
-            let current = generation.tls.as_ref().and_then(|tls| tls.kit.as_ref());
-            match current {
-                Some(current) if current.chain.as_ref() == chain => current.discard_pem(),
-                _ => return,
-            }
-        }
-        if live.changed().await.is_err() {
-            // Windows drops the sender because configuration reload is disabled.
-            pending::<()>().await;
-        }
-    }
+    local: net::SocketAddr,
+    active: watch::Sender<Option<Chain>>,
 }
 
 impl Endpoint {
-    pub(super) fn bind(
+    pub(super) fn new(
         local: net::SocketAddr,
-        generation: &Credentials,
-    ) -> io::Result<Option<Self>> {
-        let Some(identity) = &generation.kit else {
-            return Ok(None);
+        live: Live,
+    ) -> (Self, impl Fn() -> bool + Clone + Send + Sync) {
+        let (active, advertised) = watch::channel::<Option<Chain>>(None);
+        let advertises = move || {
+            let advertised = advertised.borrow();
+            let generation = live.borrow();
+            let selected = generation.tls.as_deref().and_then(|tls| tls.kit.as_ref());
+            // TCP connections outlive credential changes. Compare at response
+            // time, including when the supervisor has yet to process a reload.
+            matches!((&*advertised, selected), (Some(active), Some(identity)) if *active == identity.chain)
         };
-        let socket = net::UdpSocket::bind(local)?;
-        let active = Active::new(&socket, identity)?;
-        Ok(Some(Self { socket, active }))
+        (Self { local, active }, advertises)
     }
 
-    pub(super) async fn serve(self, app: Router, mut live: crate::reload::Live) -> io::Result<()> {
-        let Self { socket, mut active } = self;
+    pub(super) async fn serve(self, app: Router, mut live: Live) {
+        let mut socket = None;
         loop {
-            active.serve_until_rotation(&app, &mut live).await?;
-            // The old driver has dropped its duplicate. This socket stays
-            // bound while the next driver starts with the latest generation.
-            let generation = live
-                .borrow()
-                .tls
-                .clone()
-                .expect("TLS listener always has credentials");
-            if let Some(identity) = &generation.kit {
-                match Active::new(&socket, identity) {
-                    Ok(next) => {
-                        active = next;
-                        continue;
-                    }
-                    Err(error) => eprintln!("Japka could not initialize quiche: {error}"),
+            let generation = live.borrow_and_update().tls.clone();
+            let Some(identity) = generation.as_deref().and_then(|tls| tls.kit.as_ref()) else {
+                socket = None;
+                next_reload(&mut live).await;
+                continue;
+            };
+            let chain = identity.chain.clone();
+            let bound = match socket.take() {
+                Some(socket) => Ok(socket),
+                None => net::UdpSocket::bind(self.local),
+            };
+            let server =
+                bound.and_then(|bound| {
+                    let pem =
+                        identity.pem.lock().unwrap().take().ok_or_else(|| {
+                            io::Error::other("missing HTTP/3 certificate material")
+                        })?;
+                    let udp = Tokio.udp_socket(bound.try_clone()?)?;
+                    let config = ServerConfig::new(pem, MAX_H3_HEADER_BYTES);
+                    let server = Server::new(udp, Tokio, &config).map_err(io::Error::other)?;
+                    socket = Some(bound);
+                    Ok(server)
+                });
+            let server = match server {
+                Ok(server) => server,
+                Err(error) => {
+                    eprintln!("Japka could not initialize quiche: {error}");
+                    next_reload(&mut live).await;
+                    continue;
                 }
-            }
-            let endpoint = quinn::Endpoint::new(
-                quinn::EndpointConfig::default(),
-                Some((*generation.quic).clone()),
-                socket,
-                Arc::new(quinn::TokioRuntime),
-            )?;
+            };
             drop(generation);
-            return serve_h3_quinn(endpoint, app, live).await;
+
+            let requests = live.clone();
+            let service = |request| request_on_fixed_identity(request, app.clone(), &requests);
+            let (drain, shutdown) = oneshot::channel();
+            let serve = server.serve_until(&service, async {
+                let _ = shutdown.await;
+            });
+            tokio::pin!(serve);
+            self.active.send_replace(Some(chain.clone()));
+            eprintln!("Japka HTTP/3 backend: quiche");
+            let changed = tokio::select! {
+                biased;
+                () = identity_changed(&mut live, &chain) => true,
+                result = &mut serve => {
+                    if let Err(error) = result {
+                        eprintln!("Japka HTTP/3 listener: {error}");
+                    }
+                    false
+                }
+            };
+            self.active.send_replace(None);
+
+            if changed {
+                eprintln!("Japka HTTP/3 identity changed; draining quiche");
+                let _ = drain.send(());
+                if let Ok(Err(error)) =
+                    tokio::time::timeout(ROTATION_DRAIN_TIMEOUT, &mut serve).await
+                {
+                    eprintln!("Japka HTTP/3 drain: {error}");
+                }
+                // The driver and its duplicate socket drop before starting
+                // another driver or releasing the bound socket in TCP-only mode.
+            } else {
+                socket = None;
+                next_reload(&mut live).await;
+            }
         }
     }
 }
 
-async fn request_on_fixed_identity(request: http_kit::Request, app: Router) -> http_kit::Response {
+async fn identity_changed(live: &mut Live, chain: &Chain) {
+    loop {
+        {
+            let generation = live.borrow_and_update();
+            match generation.tls.as_deref().and_then(|tls| tls.kit.as_ref()) {
+                Some(current) if current.chain == *chain => {
+                    current.pem.lock().unwrap().take();
+                }
+                _ => return,
+            }
+        }
+        next_reload(live).await;
+    }
+}
+
+async fn next_reload(live: &mut Live) {
+    if live.changed().await.is_err() {
+        // The sender is dropped on platforms without live reload.
+        pending::<()>().await;
+    }
+}
+
+async fn request_on_fixed_identity(
+    request: http_kit::Request,
+    app: Router,
+    live: &Live,
+) -> http_kit::Response {
+    // HTTP Kit 0.6.2 exposes peer addresses, but does not report TLS SNI.
+    // Requests on a retiring endpoint must never serve a named identity.
+    if live
+        .borrow()
+        .tls
+        .as_deref()
+        .and_then(|tls| tls.kit.as_ref())
+        .is_none()
+    {
+        return crate::plain::kit_response(crate::error_page(StatusCode::MISDIRECTED_REQUEST));
+    }
     let (mut parts, body) = request.into_parts();
     let peer = parts
         .extensions
@@ -157,12 +180,26 @@ async fn request_on_fixed_identity(request: http_kit::Request, app: Router) -> h
         .expect("the HTTP/3 server attaches connection information")
         .peer_addr();
     parts.extensions.insert(crate::PeerAddr(peer));
+    parts.extensions.insert(NegotiatedSni(None));
     let is_head = parts.method == Method::HEAD;
     let request = axum::extract::Request::from_parts(parts, Body::new(body));
-    let response = app.oneshot(request).await.unwrap();
-    let (mut response, bodyless_status) = h3_response_head(response, is_head);
-    if bodyless_status {
+    let mut response = normalize_headers(app.oneshot(request).await.unwrap());
+    if !response.headers().contains_key(DATE) {
+        let date = httpdate::fmt_http_date(SystemTime::now());
+        response
+            .headers_mut()
+            .insert(DATE, date.parse().expect("valid HTTP date"));
+    }
+    let status = response.status();
+    if status.is_informational()
+        || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+    {
         *response.body_mut() = Body::empty();
+    } else if is_head
+        && !response.headers().contains_key(CONTENT_LENGTH)
+        && let Some(length) = response.body().size_hint().exact()
+    {
+        response.headers_mut().insert(CONTENT_LENGTH, length.into());
     }
     crate::plain::kit_response(response)
 }

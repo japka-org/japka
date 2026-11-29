@@ -1,11 +1,6 @@
 //! Outbound HTTP transport and optional health probes.
-mod fixed;
 use super::*;
-use axum::{
-    body::HttpBody,
-    http::{Method, uri::Scheme},
-};
-use futures_util::future::Either;
+use axum::http::uri::Scheme;
 use http_kit_tls::rustls::{
     self, RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
@@ -67,7 +62,7 @@ impl From<hyper_util::client::legacy::Error> for RequestError {
 }
 
 pub enum Transport {
-    Plain(Client<HttpConnector, Body>, Option<fixed::Fixed>),
+    Plain(Client<HttpConnector, Body>),
     Secure(Client<HttpsConnector<HttpConnector>, Body>),
 }
 
@@ -81,7 +76,7 @@ impl Transport {
         ))
         .with_safe_default_protocol_versions()
         .map_err(io::Error::other)?;
-        let tls = if let Some(ca) = crate::settings::var_os("JAPKA_UPSTREAM_CA") {
+        let tls = if let Some(ca) = env::var_os("JAPKA_UPSTREAM_CA") {
             let mut roots = RootCertStore::empty();
             for cert in CertificateDer::pem_file_iter(&ca).map_err(|e| {
                 io::Error::other(format!("JAPKA_UPSTREAM_CA ({}): {e}", ca.to_string_lossy()))
@@ -105,8 +100,8 @@ impl Transport {
             tls.with_native_roots()?
         };
         let tls = match (
-            crate::settings::var_os("JAPKA_UPSTREAM_CERT"),
-            crate::settings::var_os("JAPKA_UPSTREAM_KEY"),
+            env::var_os("JAPKA_UPSTREAM_CERT"),
+            env::var_os("JAPKA_UPSTREAM_KEY"),
         ) {
             (Some(cert), Some(key)) => tls
                 .with_client_auth_cert(
@@ -143,33 +138,25 @@ impl Transport {
     }
 
     pub fn validate_env() -> io::Result<()> {
-        if crate::settings::var_os("JAPKA_UPSTREAM_CA").is_some()
-            || crate::settings::var_os("JAPKA_UPSTREAM_CERT").is_some()
-            || crate::settings::var_os("JAPKA_UPSTREAM_KEY").is_some()
+        if env::var_os("JAPKA_UPSTREAM_CA").is_some()
+            || env::var_os("JAPKA_UPSTREAM_CERT").is_some()
+            || env::var_os("JAPKA_UPSTREAM_KEY").is_some()
         {
             let _ = Self::build_tls_config()?;
         }
         Ok(())
     }
 
-    pub fn new(peers: &[Endpoint], fixed_upstream: bool) -> io::Result<Self> {
+    pub fn new(peers: &[Endpoint]) -> io::Result<Self> {
         let mut builder = Client::builder(TokioExecutor::new());
-        let fixed = match peers {
-            [peer] if fixed_upstream && peer.scheme == Scheme::HTTP => {
-                peer.authority.as_str().parse().ok().map(fixed::Fixed::new)
-            }
-            _ => None,
-        };
-        // Share the existing per-host idle budget with the general HTTP client.
-        let reserved = if fixed.is_some() { fixed::CAPACITY } else { 0 };
         builder
-            .pool_max_idle_per_host(MAX_IDLE_PER_HOST - reserved)
+            .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
             .pool_timer(hyper_util::rt::TokioTimer::new());
         let mut http = HttpConnector::new();
         http.set_connect_timeout(Some(CONNECT_TIMEOUT));
         http.set_nodelay(true);
         if peers.iter().all(|p| p.scheme == Scheme::HTTP) {
-            return Ok(Self::Plain(builder.build(http), fixed));
+            return Ok(Self::Plain(builder.build(http)));
         }
         http.enforce_http(false);
         let tls = Self::build_tls_config()?;
@@ -185,37 +172,24 @@ impl Transport {
         &self,
         peer: &Endpoint,
         mut req: Request,
-        upgrade: bool,
         deadline: Instant,
     ) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
         req.headers_mut().insert(header::HOST, peer.host_header());
-        let send = if let Self::Plain(_, Some(fixed)) = self
-            && !upgrade
-            && req.method() == Method::GET
-            && req.uri().scheme().is_none()
-            && req.uri().authority().is_none()
-            && req.uri().path().starts_with('/')
-            && req.body().is_end_stream()
-        {
-            Either::Left(fixed.request(req))
-        } else {
-            let mut parts = std::mem::take(req.uri_mut()).into_parts();
-            parts.scheme = Some(peer.scheme.clone());
-            parts.authority = Some(peer.authority.clone());
-            *req.uri_mut() = Uri::from_parts(parts).map_err(|_| RequestError::InvalidUri)?;
-            Either::Right(self.request_general(req))
-        };
-        timeout_at(deadline, send)
+        let mut parts = std::mem::take(req.uri_mut()).into_parts();
+        parts.scheme = Some(peer.scheme.clone());
+        parts.authority = Some(peer.authority.clone());
+        *req.uri_mut() = Uri::from_parts(parts).map_err(|_| RequestError::InvalidUri)?;
+        timeout_at(deadline, self.request(req))
             .await
             .map_err(|_| RequestError::Timeout)?
     }
 
-    async fn request_general(
+    async fn request(
         &self,
         req: Request,
     ) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
         match self {
-            Self::Plain(client, _) => client.request(req).await.map_err(Into::into),
+            Self::Plain(client) => client.request(req).await.map_err(Into::into),
             Self::Secure(client) => client.request(req).await.map_err(Into::into),
         }
     }
@@ -255,7 +229,7 @@ impl Health {
                                 .body(Body::empty())
                                 .unwrap();
                             pool.client
-                                .request_general(req)
+                                .request(req)
                                 .await
                                 .is_ok_and(|r| r.status().is_success())
                         } else {
@@ -290,15 +264,6 @@ impl Health {
 impl Pool {
     pub fn select(self: &Arc<Self>, exclude: Option<usize>) -> Option<(usize, Option<Lease>)> {
         let len = self.servers.len();
-        // A fixed peer needs neither round-robin bookkeeping nor a least-connections lease.
-        if len == 1 {
-            return (exclude.is_none()
-                && self
-                    .healthy
-                    .first()
-                    .is_none_or(|h| h.load(Ordering::Relaxed)))
-            .then_some((0, None));
-        }
         let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
         if exclude.is_none() && self.healthy.is_empty() && self.active.is_none() {
             return Some((start, None));
@@ -329,41 +294,39 @@ mod tests {
     #[tokio::test]
     async fn send_rejects_a_target_without_a_path_before_sending() {
         let peer = Endpoint::parse("127.0.0.1:80").unwrap();
-        let transport = Transport::new(std::slice::from_ref(&peer), true).unwrap();
+        let transport = Transport::new(std::slice::from_ref(&peer)).unwrap();
         let req = Request::builder()
             .uri("incoming.example:80")
             .body(Body::empty())
             .unwrap();
 
-        let result = transport.send(&peer, req, false, Instant::now()).await;
+        let result = transport.send(&peer, req, Instant::now()).await;
         assert!(matches!(result, Err(RequestError::InvalidUri)));
     }
 
     #[tokio::test]
-    async fn send_observes_the_supplied_deadline_on_both_paths() {
-        for fixed in [false, true] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let peer = Endpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
-            let transport = Transport::new(std::slice::from_ref(&peer), fixed).unwrap();
-            let req = Request::builder()
-                .uri("/item?x=1&x=2")
-                .body(Body::empty())
-                .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
+    async fn send_observes_the_supplied_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = Endpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
+        let transport = Transport::new(std::slice::from_ref(&peer)).unwrap();
+        let req = Request::builder()
+            .uri("/item?x=1&x=2")
+            .body(Body::empty())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
 
-            let (result, _stream) = timeout_at(deadline + Duration::from_secs(1), async {
-                tokio::join!(transport.send(&peer, req, false, deadline), async {
-                    let (mut stream, _) = listener.accept().await.unwrap();
-                    stream.read_u8().await.unwrap();
-                    // Stall after the request arrives and keep the socket open through the deadline.
-                    tokio::time::pause();
-                    stream
-                })
+        let (result, _stream) = timeout_at(deadline + Duration::from_secs(1), async {
+            tokio::join!(transport.send(&peer, req, deadline), async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                stream.read_u8().await.unwrap();
+                // Stall after the request arrives and keep the socket open through the deadline.
+                tokio::time::pause();
+                stream
             })
-            .await
-            .expect("send should finish by the supplied deadline");
-            assert!(matches!(result, Err(RequestError::Timeout)));
-            tokio::time::resume();
-        }
+        })
+        .await
+        .expect("send should finish by the supplied deadline");
+        assert!(matches!(result, Err(RequestError::Timeout)));
+        tokio::time::resume();
     }
 }

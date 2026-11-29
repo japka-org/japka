@@ -188,7 +188,7 @@ export async function prepareSite() {
   await writeFile(path.join(publicDir, "AGENTS.md"), operators);
   await writeFile(
     path.join(publicDir, "robots.txt"),
-    `User-agent: *\nAllow: ${base}\nSitemap: ${absolute("sitemap.xml")}\n`,
+    `User-agent: *\nAllow: ${base}\nSitemap: ${absolute("sitemap-index.xml")}\n`,
   );
   const expected = new Set();
   for (const [name, , description] of guides) {

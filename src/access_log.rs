@@ -84,7 +84,7 @@ pub fn flush() {
 }
 
 pub fn configure(app: crate::PlainApp) -> io::Result<crate::PlainApp> {
-    match crate::settings::var("JAPKA_ACCESS_LOG").as_deref() {
+    match env::var("JAPKA_ACCESS_LOG").as_deref() {
         Err(env::VarError::NotPresent) | Ok("0") => Ok(app),
         Ok("1") => {
             let _ = writer();

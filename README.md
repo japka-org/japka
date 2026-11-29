@@ -7,19 +7,18 @@ Japka is a web server, reverse proxy, and load balancer written in Rust. It can 
 
 [Project website](https://japka.org/) · [Operator guides](https://japka.org/docs/)
 
-- **Routing and protocols.** Route by hostname and path, serve HTTPS over HTTP/2 or HTTP/3, and proxy WebSocket connections.
+- **Routing and protocols.** Route by hostname and path, serve HTTPS over HTTP/1.1 and HTTP/2 with optional HTTP/3, and proxy WebSocket connections.
 - **Health checks and reloads.** Send traffic to healthy backends and update routes and certificates on Unix while existing requests finish.
 - **AI-assisted configuration.** Open the **AI agent** tab in the quickstart to copy a setup prompt. It asks your agent to validate the proposed setup and wait for approval before deployment. [Open the quickstart](https://japka.org/#quickstart)
 
-## What's new in 0.4.1
+## What's new in 0.4.2
 
-Japka uses buffered HTTPS file delivery on Linux when it cannot identify an accelerated kernel AES-GCM driver. HTTP/1.1 watches for disconnects on proxy requests, including on plaintext listeners with direct file delivery. [Static file delivery](docs/static-io.md) · [Connection handling](docs/routing.md#http11-client-disconnects)
+This release changes four operator-facing behaviors.
 
-### Changes introduced in 0.4.0
-
-- HTTP Kit serves HTTP/1.1 and runs HTTP/3 with quiche on supported platforms when the listener uses one default certificate. Named and managed certificates use Quinn for HTTP/3. [HTTPS guide](docs/edge.md)
-- Eligible large HTTPS HTTP/1.1 downloads use native sendfile on Linux 6.13 or newer with eligible kernel TLS and compression disabled. [Static file delivery](docs/static-io.md)
-- Proxy managers can reload per-host HTTPS redirects, HSTS, and response actions alongside routes and certificates. Route hosts now accept leading wildcards. [Per-host settings](docs/edge.md#per-host-settings-for-proxy-managers) · [Virtual hosts](docs/routing.md)
+- Japka ignores `RILL_*` environment variables. Use the canonical names from `japka config list --json`. [Configuration review](docs/config-review.md)
+- The fixed upstream pool and `JAPKA_FIXED_UPSTREAM` are retired. Existing upstream routes use the general pooled HTTP(S) client. [Routing and load balancing](docs/routing.md)
+- HTTP/3 uses quiche with one default certificate on Linux, macOS and Windows. Named or managed certificates use HTTPS over HTTP/2 and HTTP/1.1, with no `Alt-Svc` header on fallback responses. [HTTPS guide](docs/edge.md)
+- Buffered, direct-file, and TLS HTTP/1.1 paths share a 64 KiB request-head limit and a 30-second deadline per body socket read. TLS retains separate 15-second head and idle keep-alive deadlines. [HTTP/1.1 request limits](docs/static-io.md#http11-request-limits)
 
 ## Install with Cargo
 

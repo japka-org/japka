@@ -63,12 +63,6 @@ pub(super) const ENVIRONMENT: &[(&str, &str, &str, &str)] = &[
         "Read sites, routes, proxy settings and TLS references from this file. Unix reloads reread the same path.",
     ),
     (
-        "JAPKA_FIXED_UPSTREAM",
-        "0 or 1",
-        "0",
-        "Use the fixed single-peer plaintext GET optimization.",
-    ),
-    (
         "JAPKA_HEALTH_INTERVAL_SECS",
         "u32 seconds",
         "0",
@@ -214,7 +208,6 @@ pub(super) fn settings() -> Vec<Value> {
         .map(|(name, accepts, default, description)| {
             let mut entry = json!({
                 "name": name, "accepts": accepts, "default": default, "description": description,
-                "alias": name.strip_prefix("JAPKA_").map(|suffix| format!("RILL_{suffix}")),
                 "change_requires": "restart",
             });
             if let Some(field) = match *name {

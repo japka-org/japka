@@ -4,15 +4,14 @@ use axum::Router;
 use http_kit::{Body, FileRegion, Request, Response};
 use http_kit_h1::{ServerConfig, ServerConnection, ServerOutcome, Upgraded};
 use http_kit_io::{
-    BufResult, FromStd, Listener, Read, ReadOwned, SendFile, SpliceRead, SpliceWrite, Split, Timer,
-    Write, tokio::Tokio,
+    BufResult, FromStd, Listener, Read, ReadOwned, SendFile, SpliceRead, SpliceWrite, Split, Write,
+    tokio::Tokio,
 };
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use std::{io, net::SocketAddr, time::Duration};
 mod dispatch_workers;
 #[cfg(any(windows, target_os = "linux"))]
 mod file_writer;
-mod header_timer;
 pub(crate) mod peer;
 mod prefetched;
 mod short;
@@ -21,6 +20,14 @@ type TcpReadHalf = http_kit_io::ReadHalf<http_kit_io::tokio::TcpStream>;
 pub(crate) use dispatch_workers::ConnectionWorkers;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub use workers::WorkerReactors;
+
+const TLS_H1_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn server_config() -> ServerConfig {
+    let mut config = ServerConfig::default();
+    config.read_buffer_size = 1024;
+    config
+}
 
 pub(crate) fn is_transient_accept_error(error: &io::Error) -> bool {
     matches!(
@@ -50,7 +57,6 @@ pub(crate) struct Https {
 pub(crate) async fn serve_http1<R, W>(
     read: R,
     write: W,
-    mut config: ServerConfig,
     app: Router,
     metadata: Https,
 ) -> io::Result<()>
@@ -58,14 +64,9 @@ where
     R: ReadOwned + SpliceRead,
     W: Write + SendFile + SpliceWrite,
 {
-    let header_timeout = Some(crate::edge::HEADER_READ_TIMEOUT);
-    config.read_buffer_size = 1024;
-    // Retain Hyper's previous HTTPS request-head capacity.
-    config.limits.max_head_size = 408 * 1024;
-    config.header_read_timeout = header_timeout;
-    config.keep_alive_timeout = header_timeout;
-    config.body_read_timeout = None;
-    let timer = header_timer::HeaderTimer::default();
+    let mut config = server_config();
+    config.header_read_timeout = Some(TLS_H1_TIMEOUT);
+    config.keep_alive_timeout = Some(TLS_H1_TIMEOUT);
     let Https {
         peer,
         sni,
@@ -79,8 +80,7 @@ where
     let write = file_writer::FileWriter { inner: write };
     let activity = std::sync::Arc::new(peer::Activity::default());
     let read = peer::Reader::new(read, bytes::Bytes::new(), activity.clone());
-    let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
-        timer.reset();
+    let serve = serve_h1(read.for_driver(), write, config, |req| {
         let app = app.clone();
         let sni = sni.clone();
         let activity = activity.clone();
@@ -140,13 +140,7 @@ async fn serve_socket(
     transport: Transport,
 ) -> io::Result<()> {
     stream.get_ref().set_nodelay(true)?;
-    let mut config = ServerConfig::default();
-    config.read_buffer_size = 1024;
-    if !transport.regions && !transport.static_only {
-        // Retain the former public HTTP/1 listener's request limits.
-        config.limits.max_head_size = 408 * 1024;
-        config.body_read_timeout = None;
-    }
+    let config = server_config();
     let idle = config.keep_alive_timeout.unwrap();
     let mut pending = bytes::BytesMut::with_capacity(1024);
     let preface_timeout = idle.min(Duration::from_secs(30));
@@ -279,7 +273,7 @@ where
         }
     }
     let read = prefetched::Reader::new(pending.freeze(), read);
-    Box::pin(serve_h1(read, write, config, Tokio, |req| {
+    Box::pin(serve_h1(read, write, config, |req| {
         dispatch(app.clone(), peer, transport, req, activity)
     }))
     .await
@@ -297,11 +291,9 @@ async fn serve_buffered_h1<W>(
 where
     W: Write + SendFile + SpliceWrite,
 {
-    let timer = header_timer::HeaderTimer::default();
     let activity = std::sync::Arc::new(peer::Activity::default());
     let read = peer::Reader::new(read, pending, activity.clone());
-    let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
-        timer.reset();
+    let serve = serve_h1(read.for_driver(), write, config, |req| {
         dispatch(app.clone(), peer, transport, req, Some(&activity))
     });
     tokio::select! {
@@ -311,20 +303,18 @@ where
     }
 }
 
-async fn serve_h1<R, W, T, F>(
+async fn serve_h1<R, W, F>(
     read: R,
     write: W,
     config: ServerConfig,
-    timer: T,
     service: impl Fn(Request) -> F,
 ) -> io::Result<()>
 where
     R: ReadOwned + SpliceRead,
     W: Write + SendFile + SpliceWrite,
-    T: Timer,
     F: Future<Output = axum::response::Response>,
 {
-    let connection = ServerConnection::new(read, write, timer, config);
+    let connection = ServerConnection::new(read, write, Tokio, config);
     if let ServerOutcome::Upgraded {
         upgraded,
         mut response,

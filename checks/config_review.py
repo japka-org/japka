@@ -58,8 +58,8 @@ def check_proxy_settings(work, env, catalog):
     base = work / "inherited.json"
     next_file = work / "proxy-candidate.json"
     base.write_text("{}")
-    settings = dict(env, JAPKA_CONFIG=str(base), RILL_HTTP_BALANCE="least_connections",
-                    RILL_HEALTH_INTERVAL_SECS="7", RILL_HEALTH_PATH="/ready")
+    settings = dict(env, JAPKA_CONFIG=str(base), JAPKA_HTTP_BALANCE="least_connections",
+                    JAPKA_HEALTH_INTERVAL_SECS="7", JAPKA_HEALTH_PATH="/ready")
     inherited = cli(settings, "show")["effective"]["proxy"]
     assert inherited == {k: {"value": v, "source": "environment"} for k, v in
                          {"balance": "least_connections", "health_interval_secs": 7, "health_path": "/ready"}.items()}
@@ -91,6 +91,20 @@ def check_proxy_settings(work, env, catalog):
     assert len(changed) == 1 and changed[0]["before"]["source"] == "environment" and changed[0]["after"]["source"] == "file"
 
 
+def check_retired_environment(env, names, base, candidate):
+    defaults = {key: value for key, value in env.items() if key not in ("JAPKA_CONFIG", "JAPKA_ROUTES")}
+    stale = {"RILL_" + name.removeprefix("JAPKA_"): "invalid" for name in names if name.startswith("JAPKA_")}
+    # Poison each retired setting in isolation so an unrelated check cannot mask a fallback.
+    expected = cli(defaults, "show")
+    for name, value in stale.items():
+        assert cli(dict(defaults, **{name: value}), "show") == expected, name
+    assert cli(dict(defaults, RILL_CONFIG=str(base)), "show")["effective"]["file_sha256"] is None
+    missing = dict(defaults, JAPKA_CONFIG=str(base.with_name("missing.json")), RILL_CONFIG=str(base))
+    error = cli(missing, "test", status=1)["diagnostics"][0]
+    assert "JAPKA_CONFIG" in error["message"] and "missing.json" in error["message"], error
+    assert cli(dict(env, **stale), "plan", base, candidate) == cli(env, "plan", base, candidate)
+
+
 def check(work, backend):
     base = work / "active.json"
     next_file = work / "candidate.json"
@@ -103,7 +117,7 @@ def check(work, backend):
     names = {entry["name"] for entry in catalog["environment"]}
     env = {k: v for k, v in env.items() if k not in names}
     (work / "public").mkdir()
-    env.update(DOCUMENT_ROOT=str(work / "public"), JAPKA_CONFIG=str(base), RILL_ROUTES=json.dumps([inherited]),
+    env.update(DOCUMENT_ROOT=str(work / "public"), JAPKA_CONFIG=str(base), JAPKA_ROUTES=json.dumps([inherited]),
                LISTEN=f"127.0.0.1:{port}", TOKIO_WORKER_THREADS="1")
     schema = cli(env, "schema")
     assert schema == json.loads((ROOT / "docs/config.schema.json").read_text()), "Refresh docs/config.schema.json with japka config schema"
@@ -117,6 +131,8 @@ def check(work, backend):
     assert set(env_reads) | referenced == names
     assert all(s["accepts"] and s["description"] and s["change_requires"] == "restart"
                for s in catalog["environment"])
+    assert all("alias" not in entry and not entry["name"].startswith("RILL_")
+               for entry in catalog["environment"])
     base.write_text('{"routes": null}')
     shown = cli(env, "show")["effective"]
     assert shown["routes_source"] == "environment" and shown["routes"][0]["host"] == "localhost"
@@ -124,6 +140,7 @@ def check(work, backend):
     explicit = shown["routes"]
     added = {"prefix": "/api/", "upstreams": [backend]}
     next_file.write_text(json.dumps({"routes": [added, *explicit]}))
+    check_retired_environment(env, names, base, next_file)
     review = cli(env, "plan", base, next_file, "--json")
     assert any(line.startswith('Add route host "*" prefix "/api/"') for line in review["review"])
     assert "Unchanged route entries: 1" in review["review"]

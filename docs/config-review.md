@@ -6,7 +6,7 @@ The agent prepares a candidate file. A trusted job validates it and saves a plan
 
 | Command | Output |
 | --- | --- |
-| `japka config list --json` | All supported Japka startup environment settings, accepted values, default rules, descriptions, legacy aliases, and the reloadable file schema. Changing process environment requires a restart. |
+| `japka config list --json` | Japka startup environment settings, accepted values, default rules, descriptions, and the reloadable file schema. Changing process environment requires a restart. |
 | `japka config schema` | Draft 2020-12 JSON Schema for the strict JSON file named by `JAPKA_CONFIG`. |
 | `japka config show --json` | Validated file and environment inputs resolved into routes, HTTP pool settings, named site roots, and certificate/key **paths**. Routes include the ordered list of backends. The default certificate is keyed by `*`. |
 | `japka config test` | Deployment preflight. Exit 1 indicates invalid inputs. Type and route validation errors can include a Serde-style `diagnostics[].path`, such as `routes[0].upstreams[1]`. |

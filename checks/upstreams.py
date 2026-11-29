@@ -1,8 +1,9 @@
-"""Check health routing, TLS client/server identity and coalesced cache misses."""
+"""Check pooled HTTP, health routing, TLS identity and coalesced cache misses."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import socket
@@ -13,7 +14,9 @@ from threading import Barrier, Event, Lock, Thread
 import time
 
 from policy import request
-from routing import launch, JAPKA
+from reload import free_port, listening, publish, reload, wait_until
+from routing import JAPKA, launch, stop
+from security import clean_env
 
 
 class Origin(BaseHTTPRequestHandler):
@@ -85,7 +88,7 @@ class KeepAliveOrigin(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/api/disconnect":
-            self.server.disconnects += 1
+            self.server.disconnects.append(str(self.client_address[1]))
             self.close_connection = True
             return
         body = f"{self.client_address[1]} {self.headers['Host']} {self.path}".encode()
@@ -100,32 +103,67 @@ class KeepAliveOrigin(BaseHTTPRequestHandler):
         pass
 
 
-def fixed_peer(root):
+def pooled_get(port, path):
+    status, _, body = request(port, path)
+    assert status == 200, (status, body)
+    source, host, target = body.decode().split()
+    assert (host, target) == ("backend", path), (host, target)
+    return source
+
+
+def pooled_reload(root, peer):
+    config = root / "pool.json"
+    logfile = root / "pool.log"
+    port = free_port()
+    env = clean_env(DOCUMENT_ROOT=str(root), LISTEN=f"127.0.0.1:{port}",
+                    JAPKA_CONFIG=str(config), UPSTREAMS=peer)
+    publish(config, {})
+    with logfile.open("wb") as output:
+        proc = subprocess.Popen([JAPKA], env=env, stderr=output)
+    try:
+        wait_until(proc, logfile, "pooled listener ready", lambda: listening(port))
+        original = pooled_get(port, "/api/before-reload")
+        assert pooled_get(port, "/api/warm") == original
+
+        publish(config, {"routes": [{"prefix": "/api/", "upstreams": []}]})
+        reload(proc, logfile, b"Japka reload rejected:")
+        assert pooled_get(port, "/api/after-rejected-reload") == original
+
+        publish(config, {"routes": [{"prefix": "/api/", "upstreams": [peer]}]})
+        reload(proc, logfile, b"Japka configuration reloaded")
+        current = pooled_get(port, "/api/after-reload")
+        assert current != original
+        assert pooled_get(port, "/api/reuse-after-reload") == current
+    finally:
+        stop(proc)
+    print("A rejected reload kept the warm HTTP pool and an accepted reload created a reusable pool")
+
+
+def pooled_http(root):
     with OriginServer(("127.0.0.1", 0), KeepAliveOrigin) as srv:
-        srv.disconnects = 0
+        srv.disconnects = []
+        peer = f"127.0.0.1:{srv.server_port}"
         thread = Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         try:
-            with start(root, f"127.0.0.1:{srv.server_port}", JAPKA_FIXED_UPSTREAM="1") as port:
+            with start(root, peer) as port:
                 # Each request opens a fresh downstream connection. The upstream stays reusable.
-                def get(path):
-                    status, _, body = request(port, path)
-                    assert status == 200, (status, body)
-                    source, host, target = body.decode().split()
-                    assert (host, target) == ("backend", path), (host, target)
-                    return source
-                first = get("/api/item?x=1&x=2")
-                assert get("/api/retire") == first
-                second = get("/api/item?x=3")
+                first = pooled_get(port, "/api/item?x=1&x=2")
+                assert pooled_get(port, "/api/retire") == first
+                second = pooled_get(port, "/api/item?x=3")
                 assert second != first
                 assert request(port, "/api/disconnect")[0] == 502
-                assert srv.disconnects == 1, "an accepted GET was replayed"
-                get("/api/after-error")
+                assert srv.disconnects == [second], srv.disconnects
+                recovered = pooled_get(port, "/api/after-error")
+                assert recovered != second
+                assert pooled_get(port, "/api/reuse-after-error") == recovered
                 assert request(port, "/outside-route")[0] == 404
+            print("Pooled keep-alive, origin-form query, retirement and recovery without replay passed")
+            if os.name == "posix":
+                pooled_reload(root, peer)
         finally:
             srv.shutdown()
             thread.join()
-    print("Fixed-peer keep-alive, origin-form query, connection retirement and no replay after delivery passed")
 
 
 def health(root):
@@ -175,6 +213,25 @@ def tls(root):
     ctx.load_verify_locations(root / "ca.pem")
     ca = dict(JAPKA_UPSTREAM_CA=str(root / "ca.pem"))
     identity = dict(JAPKA_UPSTREAM_CERT=str(root / "client.pem"), JAPKA_UPSTREAM_KEY=str(root / "client.key"))
+    missing = str(root / "nonexistent.pem")
+    for settings, message in (
+        (dict(JAPKA_UPSTREAM_CA=missing), "JAPKA_UPSTREAM_CA"),
+        (identity, None),
+        (dict(identity, JAPKA_UPSTREAM_CERT=missing), "JAPKA_UPSTREAM_CERT"),
+        (dict(identity, JAPKA_UPSTREAM_KEY=missing), "JAPKA_UPSTREAM_KEY"),
+        (dict(JAPKA_UPSTREAM_CERT=identity["JAPKA_UPSTREAM_CERT"], RILL_UPSTREAM_KEY=identity["JAPKA_UPSTREAM_KEY"]),
+         "set JAPKA_UPSTREAM_CERT and JAPKA_UPSTREAM_KEY together"),
+        (dict(JAPKA_UPSTREAM_KEY=identity["JAPKA_UPSTREAM_KEY"], RILL_UPSTREAM_CERT=identity["JAPKA_UPSTREAM_CERT"]),
+         "set JAPKA_UPSTREAM_CERT and JAPKA_UPSTREAM_KEY together"),
+        (dict(identity, JAPKA_UPSTREAM_KEY=str(root / "server.key")), "JAPKA_UPSTREAM_CERT/KEY"),
+    ):
+        # Check startup credential validation without an HTTPS route.
+        env = clean_env(DOCUMENT_ROOT=str(root), **{**ca, **settings})
+        result = subprocess.run([JAPKA, "config", "test"], env=env, capture_output=True, text=True, timeout=10)
+        assert result.returncode == (0 if message is None else 1), (result.stdout, result.stderr)
+        if message is not None:
+            error = json.loads(result.stdout)["diagnostics"][0]
+            assert message in error["message"], error
     with origin("encrypted", tls=ctx) as o:
         peer = f"https://localhost:{o.server_port}"
         with start(root, peer, **ca) as port:
@@ -225,7 +282,7 @@ def cache(root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        fixed_peer(root)
+        pooled_http(root)
         cache(root)
         health(root)
         keys = root / "certs"

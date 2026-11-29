@@ -54,7 +54,7 @@ impl Drop for Route {
 }
 
 pub fn from_env() -> io::Result<Vec<Definition>> {
-    let mut definitions: Vec<Definition> = match crate::settings::var("JAPKA_ROUTES") {
+    let mut definitions: Vec<Definition> = match env::var("JAPKA_ROUTES") {
         Ok(json) => crate::settings::parse_json(json.as_bytes())
             .map_err(|e| crate::settings::context(e, "JAPKA_ROUTES"))?,
         Err(env::VarError::NotPresent) => vec![],
@@ -174,7 +174,6 @@ pub fn load(
     policy: &policy::Policies,
     settings: &config::PoolSettings,
     start_probes: bool,
-    fixed_upstream: bool,
 ) -> io::Result<Vec<Route>> {
     let health = settings.health();
     let mut routes = Vec::new();
@@ -219,7 +218,7 @@ pub fn load(
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let client = upstream::Transport::new(&servers, fixed_upstream)?;
+        let client = upstream::Transport::new(&servers)?;
         let healthy = if health.is_some() {
             (0..servers.len()).map(|_| true.into()).collect()
         } else {

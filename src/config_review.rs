@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    env,
     io::{self, Write},
     path::Path,
 };
@@ -210,7 +211,7 @@ pub(crate) fn environment_digest() -> String {
     for (name, ..) in catalog::ENVIRONMENT {
         // Both files are passed explicitly. Each is resolved in the same startup environment.
         if *name != "JAPKA_CONFIG"
-            && let Some(value) = crate::settings::var_os(name)
+            && let Some(value) = env::var_os(name)
         {
             inputs.extend_from_slice(name.as_bytes());
             inputs.push(0);

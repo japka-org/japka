@@ -59,13 +59,11 @@ server {{
         env = dict(os.environ, DOCUMENT_ROOT=tmp, JAPKA_CONFIG=str(path), **candidate["environment"])
         assert run(["config", "test"], 0, env=env)["status"] == "valid"
         assert run(["config", "test"], 1, env=dict(env, JAPKA_STREAM_BALANCE="bad"))["status"] == "invalid"
-        assert run(["config", "test"], 1, env=dict(env, JAPKA_FIXED_UPSTREAM="bad"))["status"] == "invalid"
-        legacy = dict(env, RILL_CONFIG=str(path))
-        del legacy["JAPKA_CONFIG"]
-        assert run(["config", "test"], 0, env=legacy)["status"] == "valid"
-        legacy["RILL_CONFIG"] = str(root / "missing.json")
-        assert run(["config", "test"], 1, env=legacy)["status"] == "invalid"
-        assert run(["config", "test"], 0, env=dict(legacy, JAPKA_CONFIG=str(path)))["status"] == "valid"
+        removed = {"JAPKA_FIXED_UPSTREAM": "bad", "RILL_FIXED_UPSTREAM": "bad"}
+        assert run(["config", "test"], 0, env=dict(env, **removed))["status"] == "valid"
+        catalog = run(["config", "list", "--json"], 0, env=env)
+        for entry in catalog["environment"]:
+            assert entry["name"] not in removed
         path.write_text('{"unknown":1}')
         assert run(["config", "test"], 1, env=env)["status"] == "invalid"
         print("Migration source locations, candidate, exit codes and preflight on an occupied port passed.")

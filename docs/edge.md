@@ -2,14 +2,19 @@
 
 Set `TLS_LISTEN` to enable HTTPS. Supply the certificate and key through `TLS_CERT` and `TLS_KEY`, or in the `tls` section of `JAPKA_CONFIG`. Japka reads a PEM certificate chain (leaf first) and matching PEM private key at startup. On Unix, send SIGHUP after replacing the files to rotate the certificate for new handshakes. See [graceful reloads](reload.md). The cleartext listener on `LISTEN` (default `127.0.0.1:8080` natively, or `127.0.0.1:$PORT` when `PORT` is set; `0.0.0.0:8080` in containers) remains active and cannot be disabled; set `JAPKA_HTTPS_REDIRECT` to redirect plaintext traffic to HTTPS.
 
-Japka uses the same port for TCP (TLS 1.2 and TLS 1.3, negotiating HTTP/2 or HTTP/1.1 through ALPN) and UDP (TLS 1.3 QUIC negotiating HTTP/3). HTTPS responses advertise the local `TLS_LISTEN` UDP port through `Alt-Svc`. Make that port reachable over both transports. The listener uses the default certificate chain for missing or unmatched SNI and accepts clients without a client certificate. TCP TLS handshakes have a 10-second deadline, TLS HTTP/1.1 header reads have a 15-second deadline, HTTP/2 limits connections to 256 concurrent streams, and HTTP/3 caps header sections at 64 KiB. Requests targeting a hostname configured in `tls.hosts` over a connection with a different or missing SNI return HTTP 421 Misdirected Request. HTTP/3 sends each request through the same router as the TCP transports, evaluating access rules and access logging against the live QUIC peer address.
+Japka serves HTTPS over TCP with TLS 1.2 and TLS 1.3, negotiating HTTP/2 or HTTP/1.1 through ALPN. The listener uses the default certificate chain for missing or unmatched SNI and accepts clients without a client certificate. TCP TLS handshakes have a 10-second deadline, TLS HTTP/1.1 header reads have a 15-second deadline, and HTTP/2 permits up to 256 concurrent streams per connection. Requests targeting a hostname configured in `tls.hosts` over a connection with a different or missing SNI return HTTP 421 Misdirected Request.
+
+On Linux, macOS and Windows, HTTP Kit with quiche serves HTTP/3 over UDP on the same `TLS_LISTEN` port when the listener uses a single default certificate. Make that port reachable over both transports and preserve the UDP port advertised in `Alt-Svc`. Named certificates and managed host TLS use TCP HTTPS only. The same fallback applies on platforms without quiche support. Japka sets `Alt-Svc` on HTTPS responses when its HTTP/3 listener is ready and removes the header from fallback responses, including proxied responses.
+
+HTTP/3 caps header sections at 64 KiB and uses the same router as the TCP transports. Access rules and logging use the live QUIC peer address. The listener advertises that clients should reconnect after an intentional network change.
+
+Closing the QUIC connection cancels in-flight proxied requests. With HTTP Kit 0.6.2, resetting just one HTTP/3 stream can leave a stalled upstream response open while the QUIC connection stays active.
 
 Eligible HTTP/1.1 downloads can use sendfile on Linux with kTLS. HTTP/2,
 HTTP/3, and HTTPS connections without kTLS use buffered file delivery.
 
-HTTPS HTTP/1.1 caps request heads at 408 KiB, allows 15 seconds between requests, and has no per-read deadline for the request body.
+HTTPS HTTP/1.1 allows 15 seconds for idle keep-alive and 15 seconds to read a request head. It uses the shared HTTP/1.1 request size and body read limits. [HTTP/1.1 request limits](static-io.md#http11-request-limits)
 
-On Linux, macOS and Windows, HTTP/3 uses HTTP Kit with quiche for a single default certificate, whether supplied by TLS environment variables or a JSON file. Named certificates and managed host TLS use Quinn for SNI selection. The quiche listener advertises that clients should reconnect after an intentional network change.
 [Static file settings](static-io.md)
 
 ## Redirect plaintext HTTP
@@ -27,7 +32,7 @@ Add exact DNS names or leading wildcards to `tls.hosts` in the reload file. Each
 ]}}
 ```
 
-TCP TLS and QUIC select the chain during the handshake using SNI. HTTP Host routing then selects the application or static site. Japka requires a default certificate chain. On Unix, SIGHUP publishes the entire certificate set with routes and site roots. Duplicate names, invalid named certificates or mismatched keys reject the candidate.
+TCP TLS selects the chain during the handshake using SNI. HTTP Host routing then selects the application or static site. Japka requires a default certificate chain. On Unix, SIGHUP publishes the entire certificate set with routes and site roots. Duplicate names, invalid named certificates or mismatched keys reject the candidate.
 
 ## Per-host settings for proxy managers
 
@@ -37,7 +42,7 @@ For ACME HTTP-01, set `JPM_ACME_WEBROOT` to the directory that holds the challen
 
 ## Verify HTTPS protocols
 
-With a client that supports each protocol, request a known page on your HTTPS listener.
+With a client that supports each protocol, request a known page on your HTTPS listener. Run the HTTP/3 check on a QUIC-capable listener configured with a single default certificate.
 Use its configured hostname so curl verifies the certificate and sends the correct SNI.
 For a private certificate authority, add `--cacert /path/to/ca.pem`.
 
@@ -53,7 +58,7 @@ A successful page request prints `200 HTTP/2` or `200 HTTP/3` respectively.
 ## Kubernetes TLS and HTTP/3
 
 Start with the [HTTP Deployment and Service](deployment.md#kubernetes). Keep `namespace` set to the namespace where you deployed Japka. Create a TLS Secret in the Deployment’s namespace. The patch mounts it
-read-only and enables TLS on TCP and UDP port 8443. Plain HTTP and the TCP
+read-only and enables TLS with a single default certificate on TCP and UDP port 8443. Plain HTTP and the TCP
 probes continue on 8080. To redirect HTTP clients, set `JAPKA_HTTPS_REDIRECT`
 to the public HTTPS authority. [Redirect settings](#redirect-plaintext-http)
 

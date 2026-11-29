@@ -194,10 +194,7 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
     let mut req = Request::from_parts(parts, body);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let result = loop {
-        let result = pool
-            .client
-            .send(&pool.servers[index], req, handshake.is_some(), deadline)
-            .await;
+        let result = pool.client.send(&pool.servers[index], req, deadline).await;
         if matches!(&result, Err(upstream::RequestError::Connect))
             && let Some(next_request) = retry.take()
             && let Some((next_index, next_lease)) = pool.select(Some(index))
@@ -268,9 +265,8 @@ Key environment variables:
   LISTEN                HTTP bind address (default: 127.0.0.1:$PORT or 127.0.0.1:8080)
   DOCUMENT_ROOT         Default static site directory (default: public)
   JAPKA_CONFIG           Path to reloadable JSON configuration (sites, routes, tls, proxy)
-  TLS_LISTEN            HTTPS/HTTP2/HTTP3 bind address (requires TLS_CERT/TLS_KEY or tls config)
+  TLS_LISTEN             HTTPS bind address with HTTP/3 when available (requires TLS credentials)
   UPSTREAMS             Comma-separated default /api/ upstream endpoints
-  JAPKA_FIXED_UPSTREAM   Set to 1 for the single-peer GET fast path (default: 0)
   JAPKA_ACCESS_LOG       Set to 1 for JSON access records on stderr",
         env!("CARGO_PKG_VERSION")
     );
@@ -358,7 +354,7 @@ impl<'a> Mode<'a> {
             Self::Inspect {
                 path: Some(path), ..
             } => Some(path.to_path_buf()),
-            _ => settings::var_os("JAPKA_CONFIG").map(PathBuf::from),
+            _ => env::var_os("JAPKA_CONFIG").map(PathBuf::from),
         }
     }
     fn snapshot(self) -> Option<&'a mut config_review::Snapshot> {
@@ -372,7 +368,7 @@ impl<'a> Mode<'a> {
 fn runtime(mode: Mode<'_>) -> io::Result<()> {
     let check = mode.check();
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get());
-    let enable_sendfile = match crate::settings::var("JAPKA_SENDFILE").as_deref() {
+    let enable_sendfile = match env::var("JAPKA_SENDFILE").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
         Err(env::VarError::NotPresent) => cfg!(any(windows, target_os = "linux")),
@@ -383,7 +379,7 @@ fn runtime(mode: Mode<'_>) -> io::Result<()> {
         && enable_sendfile
         && streams.is_empty()
         && env::var_os("TLS_LISTEN").is_none()
-        && crate::settings::var_os("JAPKA_STATIC_LISTEN").is_none()
+        && env::var_os("JAPKA_STATIC_LISTEN").is_none()
         && !policy::compression_from_env()?;
     let workers = match env::var("TOKIO_WORKER_THREADS") {
         Ok(value) => value
@@ -399,7 +395,7 @@ fn runtime(mode: Mode<'_>) -> io::Result<()> {
     let independent_io = direct_http
         && workers > 1
         && (workers == 2 || (mode.path().is_none() && routing::from_env()?.is_empty()));
-    let blocking_threads = match crate::settings::var("JAPKA_BLOCKING_THREADS") {
+    let blocking_threads = match env::var("JAPKA_BLOCKING_THREADS") {
         Ok(value) => usize::from(
             value
                 .parse::<std::num::NonZeroU16>()
@@ -473,7 +469,7 @@ async fn shutdown_signal() {
 }
 
 fn env_utf8(name: &str) -> io::Result<Option<String>> {
-    match crate::settings::var(name) {
+    match env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),
         Err(_) => Err(io::Error::other(format!("{name} must be valid UTF-8"))),
@@ -648,12 +644,7 @@ async fn run(
     let stream_chunk = static_io::stream_chunk_bytes()?;
     let root = PathBuf::from(env::var_os("DOCUMENT_ROOT").unwrap_or_else(|| "public".into()));
     let default_site = sites::Site::open(&root, stream_chunk)?;
-    let fixed_upstream = match env_utf8("JAPKA_FIXED_UPSTREAM")?.as_deref() {
-        None | Some("0") => false,
-        Some("1") => true,
-        _ => return Err(io::Error::other("JAPKA_FIXED_UPSTREAM must be 0 or 1")),
-    };
-    let (live, tls_address) = reload::start(stream_chunk, mode, fixed_upstream)?;
+    let (live, tls_address) = reload::start(stream_chunk, mode)?;
     let dispatch = Arc::new(Dispatch {
         live: live.clone(),
         default_site,

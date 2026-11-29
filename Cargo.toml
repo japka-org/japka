@@ -1,6 +1,6 @@
 [package]
 name = "japka"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "HTTP reverse proxy, load balancer and static file server"
 license = "MIT"
@@ -25,14 +25,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-uti
 tower-http = { version = "0.7", features = ["fs", "compression-gzip"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "service"] }
 tower = { version = "0.5", features = ["util"] }
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-h3 = "0.0.8"
-h3-quinn = "0.0.10"
 bytes = "1"
 http-body-util = "0.1"
-async-stream = "0.3"
 ipnet = "2"
-hyper = { version = "1.13.0", features = ["client", "http1", "http2", "server"] }
+hyper = { version = "1.13.0", features = ["http1", "http2", "server"] }
 mime_guess = "2"
 tokio-util = { version = "0.7", features = ["compat", "io"] }
 serde = { version = "1", features = ["derive"] }

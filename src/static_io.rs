@@ -27,7 +27,7 @@ const INLINE_LIMIT: u64 = 64 * 1024;
 const MAX_BATCH: usize = 8;
 
 pub fn stream_chunk_bytes() -> io::Result<usize> {
-    match crate::settings::var("JAPKA_STATIC_CHUNK_KIB") {
+    match env::var("JAPKA_STATIC_CHUNK_KIB") {
         Ok(value) => value
             .parse::<usize>()
             .ok()

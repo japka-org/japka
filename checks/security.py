@@ -109,9 +109,9 @@ def check_cli_and_preflight(work):
         res = subprocess.run([JAPKA, "config", "test"], capture_output=True, text=True, env=env, timeout=5)
         assert res.returncode == expected_exit, (host, res.returncode, res.stdout)
 
-    # Duplicate listener address must be rejected by config test.
+    # Canonical frontend TLS paths and listener must be configured together.
     port = free_port()
-    cert, key = work / "c.pem", work / "c.key"
+    cert, key = work / "front cert.pem", work / "front key.pem"
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
          "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
@@ -120,21 +120,25 @@ def check_cli_and_preflight(work):
     )
     env = clean_env(
         DOCUMENT_ROOT=str(work),
-        LISTEN=f"{LOOPBACK}:{port}",
+        LISTEN=f"{LOOPBACK}:0",
         TLS_LISTEN=f"{LOOPBACK}:{port}",
         TLS_CERT=str(cert),
         TLS_KEY=str(key),
     )
-    res = subprocess.run([JAPKA, "config", "test"], capture_output=True, text=True, env=env, timeout=5)
-    assert res.returncode == 1, (res.returncode, res.stdout)
-
-    # Invalid JAPKA_UPSTREAM_CA must fail config test even without https:// routes.
-    env = clean_env(
-        DOCUMENT_ROOT=str(work),
-        JAPKA_UPSTREAM_CA=str(work / "nonexistent.pem"),
-    )
-    res = subprocess.run([JAPKA, "config", "test"], capture_output=True, text=True, env=env, timeout=5)
-    assert res.returncode == 1, (res.returncode, res.stdout)
+    no_listener = {name: value for name, value in env.items() if name != "TLS_LISTEN"}
+    no_key = {name: value for name, value in env.items() if name != "TLS_KEY"}
+    for settings, message in (
+        (env, None),
+        (dict(no_listener, RILL_TLS_LISTEN=env["TLS_LISTEN"]), "set TLS_LISTEN and TLS credentials together"),
+        (dict(no_key, RILL_TLS_KEY=str(key)), "set TLS_CERT and TLS_KEY together"),
+        (dict(env, TLS_CERT=str(work / "missing.pem")), "TLS certificate"),
+        (dict(env, LISTEN=env["TLS_LISTEN"]), "conflicting listener address"),
+    ):
+        res = subprocess.run([JAPKA, "config", "test"], capture_output=True, text=True, env=settings, timeout=5)
+        assert res.returncode == (0 if message is None else 1), (res.returncode, res.stdout, res.stderr)
+        if message is not None:
+            error = json.loads(res.stdout)["diagnostics"][0]
+            assert message in error["message"], error
 
 
 def check_static_and_protocol(work, backend):

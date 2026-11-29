@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install the HTTP/3 test client
-        run: python3 -m pip install 'aioquic==1.9.2'
+        run: python3 -m pip install 'aioquic==1.9.2' 'h2==4.3.0'
       - name: Check Rust
         run: |
           rustup update stable --no-self-update
@@ -65,14 +65,6 @@ jobs:
           python3 checks/mixed_io.py
           python3 checks/streams.py target/debug/japka
           python3 checks/security.py
-      - name: Check opt-in fixed upstreams through reloads and middleware
-        env:
-          JAPKA_FIXED_UPSTREAM: "1"
-        run: |
-          python3 checks/reload.py --http3
-          python3 checks/policy.py
-          python3 checks/websocket.py
-          python3 checks/proxy_streaming.py
       - name: Check Linux sendfile and asset cache
         if: runner.os == 'Linux'
         run: |

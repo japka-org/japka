@@ -1,7 +1,5 @@
 # HTTPS, HTTP/2 and HTTP/3
 
-The quiche and Linux kTLS paths below are available in builds of this repository checkout. Published Japka 0.3.2 uses Quinn for HTTP/3 and buffered delivery for HTTPS. [Build from source](deployment.md#build-from-source) · [0.3.2 HTTPS guide](https://github.com/japka-org/japka/blob/v0.3.2/docs/edge.md)
-
 Set `TLS_LISTEN` to enable HTTPS. Supply the certificate and key through `TLS_CERT` and `TLS_KEY`, or in the `tls` section of `JAPKA_CONFIG`. Japka reads a PEM certificate chain (leaf first) and matching PEM private key at startup. On Unix, send SIGHUP after replacing the files to rotate the certificate for new handshakes. See [graceful reloads](reload.md). The cleartext listener on `LISTEN` (default `127.0.0.1:8080` natively, or `127.0.0.1:$PORT` when `PORT` is set; `0.0.0.0:8080` in containers) remains active and cannot be disabled; set `JAPKA_HTTPS_REDIRECT` to redirect plaintext traffic to HTTPS.
 
 Japka uses the same port for TCP (TLS 1.2 and TLS 1.3, negotiating HTTP/2 or HTTP/1.1 through ALPN) and UDP (TLS 1.3 QUIC negotiating HTTP/3). HTTPS responses advertise the local `TLS_LISTEN` UDP port through `Alt-Svc`. Make that port reachable over both transports. The listener uses the default certificate chain for missing or unmatched SNI and accepts clients without a client certificate. TCP TLS handshakes have a 10-second deadline, TLS HTTP/1.1 header reads have a 15-second deadline, HTTP/2 limits connections to 256 concurrent streams, and HTTP/3 caps header sections at 64 KiB. Requests targeting a hostname configured in `tls.hosts` over a connection with a different or missing SNI return HTTP 421 Misdirected Request. HTTP/3 sends each request through the same router as the TCP transports, evaluating access rules and access logging against the live QUIC peer address.
@@ -9,7 +7,7 @@ Japka uses the same port for TCP (TLS 1.2 and TLS 1.3, negotiating HTTP/2 or HTT
 Eligible HTTP/1.1 downloads can use sendfile on Linux with kTLS. HTTP/2,
 HTTP/3, and HTTPS connections without kTLS use buffered file delivery.
 
-In repository builds, HTTPS HTTP/1.1 caps request heads at 408 KiB, allows 15 seconds between requests, and has no per-read deadline for the request body.
+HTTPS HTTP/1.1 caps request heads at 408 KiB, allows 15 seconds between requests, and has no per-read deadline for the request body.
 
 On Linux, macOS and Windows, HTTP/3 uses HTTP Kit with quiche for a single default certificate, whether supplied by TLS environment variables or a JSON file. Named certificates and managed host TLS use Quinn for SNI selection. The quiche listener advertises that clients should reconnect after an intentional network change.
 [Static file settings](static-io.md)

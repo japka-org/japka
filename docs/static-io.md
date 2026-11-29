@@ -6,8 +6,6 @@ Set `DOCUMENT_ROOT` to an existing directory. The native binary defaults to
 (via `sendfile`) and Windows (via `TransmitFile`), and `0` on macOS (buffered
 reads). The immutable asset cache below is Linux-specific.
 
-The HTTPS kTLS path described below is available in repository builds. Published Japka 0.3.2 uses buffered file delivery over HTTPS. [Build from source](deployment.md#build-from-source)
-
 Static serving verifies that resolved paths remain inside the configured root
 directory (symlinks escaping the site root and special files such as FIFOs
 return 404). Dotfiles (such as `.env` or `.git`) inside the root are not
@@ -59,7 +57,7 @@ place.
 
 ## Plaintext HTTP/1 request limits
 
-Repository builds allow 60 seconds between requests and 30 seconds to read a request head after input arrives. The direct-file and static-only listeners cap the head at 64 KiB and allow 30 seconds per request-body read. The buffered public listener caps the head at 408 KiB and has no per-read deadline for the request body.
+Japka allows 60 seconds between requests and 30 seconds to read a request head after input arrives. The direct-file and static-only listeners cap the head at 64 KiB and allow 30 seconds per request-body read. The buffered public listener caps the head at 408 KiB and has no per-read deadline for the request body.
 
 ## Windows TransmitFile
 

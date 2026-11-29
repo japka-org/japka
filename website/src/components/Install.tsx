@@ -7,7 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 const methods = [
   {
     name: "Cargo",
-    prerequisite: "With a stable Rust toolchain and a POSIX shell",
+    prerequisite: "Use a stable Rust toolchain and a POSIX shell.",
     commands: [
       "cargo install --locked japka",
       'export DOCUMENT_ROOT="$(mktemp -d)"',
@@ -69,9 +69,11 @@ function Commands({
 export default function Install({
   prompt,
   indexUrl,
+  prerequisitesUrl,
 }: {
   prompt: string;
   indexUrl: string;
+  prerequisitesUrl: string;
 }) {
   return (
     <Tabs defaultValue="Cargo" asChild>
@@ -91,7 +93,12 @@ export default function Install({
         </div>
         {methods.map(({ name, prerequisite, commands, result }) => (
           <TabsContent key={name} value={name} className="terminal-body">
-            <p>{prerequisite}</p>
+            <p>
+              {prerequisite}
+              {name === "Cargo" && (
+                <> See the <a href={prerequisitesUrl}>native build prerequisites</a>.</>
+              )}
+            </p>
             <Commands lines={commands} />
             <p>Check from a second terminal</p>
             <Commands lines={["curl --fail http://127.0.0.1:8080/"]} />

@@ -29,7 +29,7 @@ QUINN_H3 = b"Japka HTTP/3 backend: Quinn"
 QUICHE_H3 = b"Japka HTTP/3 backend: quiche"
 QUICHE_DRAIN = b"draining quiche"
 
-if os.name == "nt" and "JAPKA" not in os.environ and "RILL" not in os.environ:
+if os.name == "nt" and "JAPKA" not in os.environ:
     JAPKA += ".exe"
 
 

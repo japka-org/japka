@@ -8,7 +8,7 @@ Install the CLI with Cargo to serve files from your machine, run the published c
 
 ## Install with Cargo
 
-Install the published crate from crates.io with a stable Rust toolchain. For the current repository checkout, see [Build from source](#build-from-source).
+Cargo compiles Japka 0.4.0 and its native HTTP/3 dependencies. Install the [source build prerequisites](#source-build-prerequisites) before running:
 
 ```sh
 cargo install --locked japka
@@ -112,13 +112,15 @@ Run `japka config test` with the same working directory, environment, and files 
 
 ### Build from source
 
-The repository checkout uses HTTP Kit with quiche for eligible HTTP/3 listeners. Native builds on Linux, macOS, and Windows need a stable Rust toolchain (HTTP Kit requires Rust 1.95 or newer), CMake 3.22 or newer, and the following tools.
+Install the [source build prerequisites](#source-build-prerequisites), then run `cargo build --release --locked` from the repository root. To build an image with the native tools installed in the build stage, run `docker build -f deploy/Dockerfile -t japka .`.
+
+#### Source build prerequisites
+
+Both a Cargo install and a repository build need a stable Rust toolchain (HTTP Kit requires Rust 1.95 or newer), CMake 3.22 or newer, and native tools for quiche and BoringSSL.
 
 - On Debian or Ubuntu, install `build-essential cmake clang libclang-dev`.
 - On macOS, install the Xcode Command Line Tools and CMake.
 - On Windows x86-64, install the Visual Studio C++ Build Tools, CMake, LLVM, and NASM. If bindgen cannot find LLVM, set `LIBCLANG_PATH` to the LLVM `bin` directory.
-
-From the repository root, run `cargo build --release --locked` for the native binary. To build an image with the native tools installed in the build stage, run `docker build -f deploy/Dockerfile -t japka .`.
 
 ### Apple containers
 
@@ -126,7 +128,7 @@ On Apple silicon, Apple’s `container` can run the same GHCR image. Start the r
 
 ### Native Windows
 
-In PowerShell, install with `cargo install --locked japka`. Open the public site directory, validate the configuration, and start the server.
+Install the [Windows build prerequisites](#source-build-prerequisites) and run `cargo install --locked japka`, or download the prebuilt Windows archive. In PowerShell, open the public site directory, validate the configuration, and start the server.
 
 ```powershell
 $env:DOCUMENT_ROOT = (Get-Location).Path

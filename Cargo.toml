@@ -1,6 +1,6 @@
 [package]
 name = "japka"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 description = "HTTP reverse proxy, load balancer and static file server"
 license = "MIT"

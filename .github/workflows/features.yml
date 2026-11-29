@@ -23,6 +23,16 @@ jobs:
       - name: Select OpenSSL on macOS
         if: runner.os == 'macOS'
         run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - name: Install HTTP/3 build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake clang libclang-dev
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install the HTTP/3 test client
+        run: python3 -m pip install 'aioquic==1.9.2'
       - name: Check Rust
         run: |
           rustup update stable --no-self-update
@@ -34,11 +44,11 @@ jobs:
       - name: Run feature acceptance checks
         run: |
           cargo build --locked
-          python3 checks/reload.py
+          python3 checks/reload.py --http3
           python3 checks/shared_listener.py
           python3 checks/websocket.py
           python3 checks/sites.py
-          python3 checks/edge_routing.py
+          python3 checks/edge_routing.py --http3
           python3 checks/migration.py
           python3 checks/config_review.py
       - name: Check routing, static I/O, streams, policies and security regressions
@@ -50,6 +60,7 @@ jobs:
           python3 checks/static_sizes.py
           python3 checks/static_updates.py
           python3 checks/http1_buffers.py
+          python3 checks/plain_buffered.py
           python3 checks/proxy_streaming.py
           python3 checks/mixed_io.py
           python3 checks/streams.py target/debug/japka
@@ -58,7 +69,7 @@ jobs:
         env:
           JAPKA_FIXED_UPSTREAM: "1"
         run: |
-          python3 checks/reload.py
+          python3 checks/reload.py --http3
           python3 checks/policy.py
           python3 checks/websocket.py
           python3 checks/proxy_streaming.py
@@ -82,3 +93,28 @@ jobs:
           tar -xzf *.tar.gz
           cd japka
           ./japka config test
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Configure HTTP/3 build tools
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
+          }
+          "LIBCLANG_PATH=$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: cargo +stable test --locked
+      - name: Verify single-certificate HTTP/3
+        run: |
+          cargo +stable build --locked
+          python -m pip install 'aioquic==1.9.2'
+          python checks/edge_routing.py --http3-smoke

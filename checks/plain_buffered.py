@@ -1,0 +1,199 @@
+"""Exercise buffered public HTTP/1 and h2c, including proxy cancellation."""
+
+from gzip import decompress
+from http.client import HTTPConnection, HTTPResponse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+from queue import Queue
+import socket
+from struct import pack
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from time import sleep
+
+from routing import JAPKA, launch
+from security import clean_env
+from sendfile import read_exact_body, read_head
+
+
+FILE = b"buffered listener\n" * 32768
+
+
+class Origin(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def stall(self):
+        self.close_connection = True
+        self.connection.settimeout(5)
+        if self.path.endswith("pipeline"):
+            release = Event()
+            self.server.exchanges.put((self.path, release))
+            if release.wait(5):
+                self.connection.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst"
+                )
+            return
+        if self.path.endswith("body"):
+            self.connection.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nfirst"
+            )
+        if self.path.endswith("upload"):
+            assert self.rfile.read(1) == b"x"
+        closed = Event()
+        self.server.exchanges.put((self.path, closed))
+        try:
+            if self.connection.recv(1) == b"":
+                closed.set()
+        except ConnectionResetError:
+            closed.set()
+        except TimeoutError:
+            pass
+
+    do_GET = do_POST = stall
+
+    def log_message(self, *args):
+        pass
+
+
+def check_cancellation(port, origin, method, phase):
+    path = f"/api/{method.lower()}-{phase}"
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        head = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\n".encode()
+        if phase == "upload":
+            client.sendall(head + b"Content-Length: 100\r\n\r\nx")
+        elif method == "POST":
+            client.sendall(head + b"Content-Length: 0\r\n\r\n")
+        else:
+            client.sendall(head + b"\r\n")
+        seen, closed = origin.exchanges.get(timeout=5)
+        assert seen == path
+        if phase == "body":
+            with HTTPResponse(client) as response:
+                response.begin()
+                assert response.status == 200
+                assert response.read(5) == b"first"
+        linger_format = "HH" if os.name == "nt" else "ii"
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, pack(linger_format, 1, 0))
+    assert closed.wait(3), f"upstream still open after disconnect at {path}"
+
+
+def check_half_closed_pipeline(port, origin, method):
+    path = f"/api/{method.lower()}-pipeline"
+    first = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n".encode()
+    second = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        if method == "GET":
+            client.sendall(first + second)
+            client.shutdown(socket.SHUT_WR)
+        else:
+            # Put the second head in the watcher's prefetch buffer. Kit's
+            # private read-ahead is unavailable to the disconnect watcher.
+            client.sendall(first)
+        seen, release = origin.exchanges.get(timeout=5)
+        assert seen == path
+        try:
+            if method == "POST":
+                client.sendall(second)
+                client.shutdown(socket.SHUT_WR)
+            # Let the watcher observe EOF while the first response is stalled.
+            sleep(0.15)
+        finally:
+            release.set()
+        with client.makefile("rb") as reader:
+            for body in (b"first", b"ready"):
+                read_exact_body(reader, read_head(reader), body)
+
+
+def check_http1(port, compression):
+    client = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        client.connect()
+        original_socket = client.sock
+        for method, path, headers, status, expected in (
+            ("GET", "/large.txt", {"Accept-Encoding": "gzip"}, 200, FILE),
+            ("HEAD", "/large.txt", {}, 200, b""),
+            ("GET", "/", {"X-Large": "a" * (80 * 1024)}, 200, b"ready"),
+        ):
+            client.request(method, path, headers=headers)
+            response = client.getresponse()
+            assert response.status == status
+            encoded = response.getheader("Content-Encoding")
+            assert encoded == ("gzip" if compression and path == "/large.txt" and method == "GET" else None)
+            body = response.read()
+            assert (decompress(body) if encoded else body) == expected
+            assert client.sock is original_socket
+        client.request("HEAD", "/large.txt", headers={"If-None-Match": "*"})
+        response = client.getresponse()
+        assert response.status == 304
+        assert response.getheader("content-length") is None
+        assert response.read() == b""
+        client.request("GET", "/", headers={f"X-Test-{i}": "v" for i in range(101)})
+        response = client.getresponse()
+        assert response.status in (400, 431), response.status
+        response.read()
+    finally:
+        client.close()
+
+
+def h2_frame(kind, flags, stream, payload):
+    return (len(payload).to_bytes(3, "big") + bytes((kind, flags))
+            + stream.to_bytes(4, "big") + payload)
+
+
+def check_h2c(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        # HPACK static-table entries for GET, http and /, then a literal :authority.
+        headers = b"\x82\x86\x84\x01\x09localhost"
+        client.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+                       + h2_frame(4, 0, 0, b"") + h2_frame(1, 5, 1, headers))
+        body = bytearray()
+        with client.makefile("rb") as reader:
+            while True:
+                head = reader.read(9)
+                assert len(head) == 9, head
+                size = int.from_bytes(head[:3], "big")
+                kind, flags = head[3:5]
+                stream = int.from_bytes(head[5:], "big")
+                data = reader.read(size)
+                if kind == 4 and not flags & 1:
+                    client.sendall(h2_frame(4, 1, 0, b""))
+                if kind == 0 and stream == 1:
+                    body.extend(data)
+                assert kind not in (3, 7), (kind, data)
+                if stream == 1 and flags & 1:
+                    break
+        assert body == b"ready", body
+
+
+def main():
+    with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Origin) as origin:
+        root = Path(directory)
+        (root / "large.txt").write_bytes(FILE)
+        (root / "index.html").write_bytes(b"ready")
+        origin.exchanges = Queue()
+        worker = Thread(target=origin.serve_forever, daemon=True)
+        worker.start()
+        try:
+            env = clean_env(DOCUMENT_ROOT=directory, UPSTREAMS=f"127.0.0.1:{origin.server_port}",
+                            TOKIO_WORKER_THREADS="2")
+            with launch([JAPKA], dict(env, JAPKA_SENDFILE="0", JAPKA_FIXED_UPSTREAM="1")) as port:
+                check_http1(port, False)
+                for method in ("GET", "POST"):
+                    for phase in ("head", "body"):
+                        check_cancellation(port, origin, method, phase)
+                    check_half_closed_pipeline(port, origin, method)
+                check_cancellation(port, origin, "POST", "upload")
+            with launch([JAPKA], dict(env, JAPKA_SENDFILE="1", COMPRESS="1",
+                                      JAPKA_FIXED_UPSTREAM="0", ALLOW_IPS="127.0.0.1")) as port:
+                check_http1(port, True)
+                check_h2c(port)
+                check_cancellation(port, origin, "GET", "head")
+        finally:
+            origin.shutdown()
+            worker.join()
+    print("Buffered files, gzip, peer policy, H1 limits, h2c and proxy disconnects passed.")
+
+
+if __name__ == "__main__":
+    main()

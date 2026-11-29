@@ -1,4 +1,4 @@
-//! Keep the HTTPS header deadline running when the first byte arrives.
+//! Keep the HTTP/1 header deadline running when the first byte arrives.
 use http_kit_io::{Timer, tokio::Tokio};
 use std::{cell::Cell, future::Future, time::Instant};
 

@@ -7,6 +7,7 @@ import os
 import socket
 import ssl
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -23,6 +24,13 @@ from sendfile import LARGE, read_exact_body, read_head, request
 
 REUSE_PAUSE = 0.02
 LARGE_PATH = "/large.txt"
+RELOAD_ROUTE = "/h3-reload/check"
+QUINN_H3 = b"Japka HTTP/3 backend: Quinn"
+QUICHE_H3 = b"Japka HTTP/3 backend: quiche"
+QUICHE_DRAIN = b"draining quiche"
+
+if os.name == "nt" and "JAPKA" not in os.environ and "RILL" not in os.environ:
+    JAPKA += ".exe"
 
 
 class EdgeOrigin(Origin):
@@ -31,6 +39,10 @@ class EdgeOrigin(Origin):
     def do_GET(self):
         if self.path == "/api/split":
             return StreamingOrigin.do_GET(self)
+        if self.path == "/api/edge-trailers":
+            from edge import send_stream
+
+            return send_stream(self.connection, self.server.h3_release)
         if self.path != "/api/cancel":
             return super().do_GET()
         self.incomplete_response()
@@ -68,14 +80,120 @@ def certificate(root, label, dns):
     return {"cert": f"{label}.pem", "key": f"{label}.key"}
 
 
-async def quic_handshake(port, cert):
-    from aioquic.asyncio import connect
-    from aioquic.quic.configuration import QuicConfiguration
+async def check_h3(port, hostname, cert, release=None, *, route=False, before_release=None):
+    from edge import check_proxy_stream, verified_h3
 
-    config = QuicConfiguration(is_client=True, alpn_protocols=["h3"], server_name="site.test")
-    config.load_verify_locations(cafile=str(cert))
-    async with connect("127.0.0.1", port, configuration=config):
-        pass
+    async with asyncio.timeout(15):
+        async with verified_h3(port, cert, hostname) as client:
+            headers, body, trailers = await client.request(port, LARGE_PATH)
+            assert headers[b":status"] == b"200" and body == LARGE and not trailers
+            assert int(headers[b"content-length"]) == len(LARGE)
+            if release is not None:
+                await check_proxy_stream(client, port, release, before_release=before_release)
+            if route:
+                headers, body, _ = await client.request(port, RELOAD_ROUTE)
+                assert (headers[b":status"], body) == (b"200", f"healthy {RELOAD_ROUTE}".encode())
+
+
+async def check_h3_routes_reload(proc, log, path, config, port, cert, upstream):
+    from edge import verified_h3
+
+    async with asyncio.timeout(15):
+        async with verified_h3(port, cert, "default.test") as client:
+            headers, _, _ = await client.request(port, RELOAD_ROUTE)
+            assert headers[b":status"] == b"404", headers
+            config["routes"] = [
+                {"prefix": prefix, "upstreams": [upstream]} for prefix in ("/api/", "/h3-reload/")
+            ]
+            publish(path, config)
+            offset = log.stat().st_size
+            await asyncio.to_thread(reload, proc, log, b"configuration reloaded")
+            headers, body, _ = await client.request(port, RELOAD_ROUTE)
+            assert (headers[b":status"], body) == (b"200", f"healthy {RELOAD_ROUTE}".encode())
+            changes = log.read_bytes()[offset:]
+            assert QUICHE_H3 not in changes and QUINN_H3 not in changes and QUICHE_DRAIN not in changes, changes
+
+
+def wait_for_h3_backend(proc, log, marker, offset=0):
+    wait_until(proc, log, marker, lambda: marker in log.read_bytes()[offset:])
+
+
+def check_default_h3(root, backend, *, file_config=False, smoke=False):
+    plain, secure = free_port(), free_port()
+    source = "file" if file_config else "env"
+    initial = certificate(root, f"{source}-initial", "default.test")
+    upstream = f"127.0.0.1:{backend.server_port}"
+    env = dict(os.environ, LISTEN=f"127.0.0.1:{plain}", TLS_LISTEN=f"127.0.0.1:{secure}",
+               DOCUMENT_ROOT=str(root), COMPRESS="0", UPSTREAMS=upstream)
+    for suffix in ("CONFIG", "ROUTES", "HTTPS_REDIRECT"):
+        env.pop(f"JAPKA_{suffix}", None)
+        env.pop(f"RILL_{suffix}", None)
+    env.pop("JPM_ACME_WEBROOT", None)
+    if file_config:
+        path = root / "default-h3.json"
+        config = {"tls": initial}
+        publish(path, config)
+        env["JAPKA_CONFIG"] = str(path)
+        env.pop("TLS_CERT", None)
+        env.pop("TLS_KEY", None)
+    else:
+        cert, key = root / "active.pem", root / "active.key"
+        cert.write_bytes((root / initial["cert"]).read_bytes())
+        key.write_bytes((root / initial["key"]).read_bytes())
+        env.update(TLS_CERT=str(cert), TLS_KEY=str(key))
+    log = root / f"{source}-h3.log"
+    uses_quiche = sys.platform in ("darwin", "linux", "win32")
+    initial_backend = QUICHE_H3 if uses_quiche else QUINN_H3
+    with log.open("w") as stderr:
+        proc = subprocess.Popen([JAPKA], env=env, stderr=stderr)
+        try:
+            wait_until(proc, log, f"{source} default H3 listening", lambda: listening(secure))
+            wait_for_h3_backend(proc, log, initial_backend)
+            asyncio.run(check_h3(secure, "default.test", root / initial["cert"], backend.h3_release))
+            if smoke:
+                return
+            rotated = certificate(root, f"{source}-rotated", "default.test")
+            if file_config:
+                asyncio.run(check_h3_routes_reload(proc, log, path, config, secure, root / initial["cert"], upstream))
+                config["tls"] = dict(rotated)
+            else:
+                cert.write_bytes((root / rotated["cert"]).read_bytes())
+                key.write_bytes((root / rotated["key"]).read_bytes())
+            offset = log.stat().st_size
+
+            def reload_certificate():
+                if file_config:
+                    publish(path, config)
+                reload(proc, log, b"configuration reloaded")
+                if uses_quiche:
+                    wait_for_h3_backend(proc, log, QUICHE_DRAIN, offset)
+
+            if file_config and uses_quiche:
+                # Keep the old request in flight until the server starts draining.
+                try:
+                    asyncio.run(check_h3(
+                        secure, "default.test", root / initial["cert"], backend.h3_release,
+                        before_release=lambda: asyncio.to_thread(reload_certificate),
+                    ))
+                except TimeoutError as error:
+                    raise AssertionError("old HTTP/3 response timed out during certificate rotation") from error
+            else:
+                reload_certificate()
+            if uses_quiche:
+                wait_for_h3_backend(proc, log, QUICHE_H3, offset)
+            asyncio.run(check_h3(secure, "default.test", root / rotated["cert"], route=file_config))
+            if file_config:
+                named = certificate(root, "file-added-name", "site.test")
+                config["tls"]["hosts"] = [dict(named, host="site.test")]
+                publish(path, config)
+                offset = log.stat().st_size
+                reload(proc, log, b"configuration reloaded")
+                if uses_quiche:
+                    wait_for_h3_backend(proc, log, QUICHE_DRAIN, offset)
+                    wait_for_h3_backend(proc, log, QUINN_H3, offset)
+                asyncio.run(check_h3(secure, "site.test", root / named["cert"], route=True))
+        finally:
+            stop(proc)
 
 
 def check_tls_static(port, trust):
@@ -261,7 +379,6 @@ def check(root, backend, refused, http3):
                          for p in ("/api/", "/post/", "/body/")]
                         + [{"prefix": "/upload/", "upstreams": [peers[1]]}]}
     path, log = root / "config.json", root / "log"
-    (root / LARGE_PATH.lstrip("/")).write_bytes(LARGE)
     publish(path, config)
     env = dict(os.environ, LISTEN=f"127.0.0.1:{plain}", TLS_LISTEN=f"127.0.0.1:{secure}",
                JAPKA_CONFIG=str(path), JAPKA_HTTPS_REDIRECT=f"site.test:{secure}", DOCUMENT_ROOT=str(root),
@@ -296,17 +413,22 @@ def check(root, backend, refused, http3):
             assert tls_request("default.test")[0] != first
             assert tls_request("site.test", "POST", "/post/write", b"data")[1] == 502
             assert tls_request("site.test", "GET", "/body/read", b"data")[1] == 502
+            if http3:
+                wait_for_h3_backend(proc, log, QUINN_H3)
+                asyncio.run(check_h3(secure, "site.test", root / named["cert"], backend.h3_release))
             config["tls"]["hosts"] = [dict(rotated, host="site.test")]
             publish(path, config)
             reload(proc, log, b"configuration reloaded")
             if http3:
-                asyncio.run(asyncio.wait_for(quic_handshake(secure, root / rotated["cert"]), 5))
+                asyncio.run(check_h3(secure, "site.test", root / rotated["cert"]))
             second = tls_request("site.test")[0]
             assert second != first
             config["tls"]["hosts"][0]["key"] = default["key"]
             publish(path, config)
             reload(proc, log, b"reload rejected")
             assert tls_request("site.test")[0] == second
+            if http3:
+                asyncio.run(check_h3(secure, "site.test", root / rotated["cert"]))
             check_tls_static(secure, trust)
             check_tls_http1_reuse(secure, trust, root, backend)
         finally:
@@ -448,19 +570,36 @@ def check_managed_hosts(root, backend):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--http3", action="store_true", help="verify named QUIC certificate after reload using aioquic")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--http3", action="store_true", help="check default and named HTTP/3 listeners using aioquic")
+    mode.add_argument("--http3-smoke", action="store_true", help="check default HTTP/3 without Unix reload signals")
     args = parser.parse_args()
-    with TemporaryDirectory() as tmp, socket.socket() as refused, ThreadingHTTPServer(("127.0.0.1", 0), EdgeOrigin) as backend:
-        # Reserve a non-listening port that also returns ECONNREFUSED on macOS.
-        refused.connect(backend.server_address)
+    with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), EdgeOrigin) as backend:
+        root = Path(tmp)
+        (root / LARGE_PATH.lstrip("/")).write_bytes(LARGE)
         backend.label = "healthy"
         backend.release, backend.cancelled = Event(), Event()
+        backend.h3_release = Event()
         Thread(target=backend.serve_forever, daemon=True).start()
         try:
-            check(Path(tmp), backend, refused.getsockname()[1], args.http3)
-            check_managed_hosts(Path(tmp), backend)
+            if args.http3_smoke:
+                check_default_h3(root, backend, smoke=True)
+            else:
+                with socket.socket() as refused:
+                    # Reserve a non-listening port returning ECONNREFUSED on macOS.
+                    refused.connect(backend.server_address)
+                    check(root, backend, refused.getsockname()[1], args.http3)
+                check_managed_hosts(root, backend)
+            if args.http3:
+                check_default_h3(root, backend)
+                check_default_h3(root, backend, file_config=True)
         finally:
             backend.shutdown()
-    print("HTTPS redirects, SNI selection and rotation, rollback, and connect-error failover passed.")
-    print("HTTPS HTTP/1.1 reuse, static framing and fallback, uploads, streaming, cancellation and timeouts passed.")
-    print("Managed hosts, concurrent SNI selection, TLS 1.3 resumption, ACME tokens and live rotation passed.")
+    if not args.http3_smoke:
+        print("HTTPS redirects, SNI selection and rotation, rollback, and connect-error failover passed.")
+        print("HTTPS HTTP/1.1 reuse, static framing and fallback, uploads, streaming, cancellation and timeouts passed.")
+        print("Managed hosts, concurrent SNI selection, TLS 1.3 resumption, ACME tokens and live rotation passed.")
+    if args.http3 or args.http3_smoke:
+        print("HTTP/3 static delivery, proxy streaming and trailers passed.")
+    if args.http3:
+        print("HTTP/3 environment and JSON defaults, route reload, certificate rotation and named fallback passed.")

@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod h3_kit;
+
 use axum::{
     Router,
     body::{Body, Bytes, HttpBody},
@@ -19,7 +22,8 @@ use hyper_util::{
 use std::{
     cell::RefCell,
     collections::HashSet,
-    io,
+    fs, io,
+    net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -50,6 +54,8 @@ tokio::task_local! {
 pub struct Credentials {
     tcp: Arc<rustls::ServerConfig>,
     quic: Arc<quinn::ServerConfig>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    kit: Option<h3_kit::Identity>,
     pub named_hosts: Arc<HashSet<String>>,
 }
 
@@ -107,24 +113,29 @@ impl Credentials {
     }
 }
 
-fn load_key(certificate: &Path, key: &Path) -> io::Result<CertifiedKey> {
-    let certs = CertificateDer::pem_file_iter(certificate)
-        .map_err(|e| io::Error::other(format!("TLS certificate ({}): {e}", certificate.display())))?
+fn load_key(certificate: &Path, key: &Path) -> io::Result<(CertifiedKey, Vec<u8>, Vec<u8>)> {
+    let chain_pem = fs::read(certificate).map_err(|e| {
+        io::Error::other(format!("TLS certificate ({}): {e}", certificate.display()))
+    })?;
+    let certs = CertificateDer::pem_slice_iter(&chain_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| {
             io::Error::other(format!("TLS certificate ({}): {e}", certificate.display()))
         })?;
-    let parsed_key = PrivateKeyDer::from_pem_file(key)
+    let key_pem =
+        fs::read(key).map_err(|e| io::Error::other(format!("TLS key ({}): {e}", key.display())))?;
+    let parsed_key = PrivateKeyDer::from_pem_slice(&key_pem)
         .map_err(|e| io::Error::other(format!("TLS key ({}): {e}", key.display())))?;
-    CertifiedKey::from_der(certs, parsed_key, &rustls::crypto::ring::default_provider()).map_err(
-        |e| {
-            io::Error::other(format!(
-                "TLS certificate/key ({}, {}): {e}",
-                certificate.display(),
-                key.display()
-            ))
-        },
-    )
+    let certified =
+        CertifiedKey::from_der(certs, parsed_key, &rustls::crypto::ring::default_provider())
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "TLS certificate/key ({}, {}): {e}",
+                    certificate.display(),
+                    key.display()
+                ))
+            })?;
+    Ok((certified, chain_pem, key_pem))
 }
 
 pub fn credentials(
@@ -133,7 +144,11 @@ pub fn credentials(
     base: &Path,
     hosts: Vec<crate::reload::HostCertificate>,
 ) -> io::Result<Credentials> {
-    let default = Arc::new(load_key(cert, key)?);
+    let (default, _chain_pem, _key_pem) = load_key(cert, key)?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let kit = (hosts.is_empty() && std::env::var_os("JPM_ACME_WEBROOT").is_none())
+        .then(|| h3_kit::Identity::new(default.cert.clone(), _chain_pem, _key_pem));
+    let default = Arc::new(default);
     let mut named = ResolvesServerCertUsingSni::new();
     let mut names = HashSet::new();
     let mut wildcards = Vec::new();
@@ -142,7 +157,7 @@ pub fn credentials(
         if !names.insert(name.clone()) {
             return Err(io::Error::other(format!("duplicate TLS hostname: {name}")));
         }
-        let key = load_key(&base.join(host.cert), &base.join(host.key))?;
+        let (key, _, _) = load_key(&base.join(host.cert), &base.join(host.key))?;
         if let Some(suffix) = name.strip_prefix("*.") {
             let mut validator = ResolvesServerCertUsingSni::new();
             for label in ["jpm-wildcard-check-a", "jpm-wildcard-check-b"] {
@@ -177,6 +192,8 @@ pub fn credentials(
     Ok(Credentials {
         tcp: Arc::new(config),
         quic,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        kit,
         named_hosts: Arc::new(names),
     })
 }
@@ -254,7 +271,7 @@ pub async fn serve(
     let mut updates = live.clone();
     let mut generation = tls();
     let mut tcp_acceptor = acceptors(&generation);
-    let endpoint = quinn::Endpoint::server((*generation.quic).clone(), local)?;
+    let h3 = H3Endpoint::bind(local, &generation)?;
     let alt = format!("h3=\":{}\"", local.port())
         .parse::<axum::http::HeaderValue>()
         .map_err(io::Error::other)?;
@@ -268,28 +285,19 @@ pub async fn serve(
     let mut tcp_workers = crate::plain::ConnectionWorkers::new(|(stream, peer, tls, app)| {
         tokio::task::spawn_local(serve_tcp(stream, peer, tls, app));
     })?;
+    let h3 = h3.serve(app.clone(), live.clone());
+    tokio::pin!(h3);
     eprintln!("Japka listening on https://{local} (HTTP/1.1, HTTP/2 and HTTP/3)");
     loop {
         tokio::select! {
-            // Quinn consults the endpoint configuration for initial packet handling.
-            // Keep it current and release its reference to the previous private key.
             Ok(()) = updates.changed(), if cfg!(unix) => {
                 let latest = tls();
-                endpoint.set_server_config(Some((*latest.quic).clone()));
                 if !Arc::ptr_eq(&generation, &latest) {
                     tcp_acceptor = acceptors(&latest);
                     generation = latest;
                 }
             }
-            incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { return Err(io::Error::other("QUIC endpoint closed")); };
-                let app = app.clone();
-                let Ok(connecting) = incoming.accept_with(tls().quic.clone()) else { continue };
-                tokio::spawn(async move {
-                    let Ok(conn) = connecting.await else {return};
-                    if let Err(error) = serve_h3(conn, app).await { eprintln!("HTTP/3 connection: {error}"); }
-                });
-            }
+            result = &mut h3 => return result,
             incoming = tcp.accept() => {
                 let (stream, peer) = match incoming {
                     Ok(accepted) => accepted,
@@ -306,6 +314,67 @@ pub async fn serve(
                     generation = latest;
                 }
                 tcp_workers.dispatch((stream, peer, tcp_acceptor.clone(), app.clone()))?;
+            }
+        }
+    }
+}
+
+enum H3Endpoint {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    Kit(Box<h3_kit::Endpoint>),
+    Quinn(quinn::Endpoint),
+}
+
+impl H3Endpoint {
+    fn bind(local: SocketAddr, generation: &Credentials) -> io::Result<Self> {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        match h3_kit::Endpoint::bind(local, generation) {
+            Ok(Some(endpoint)) => return Ok(Self::Kit(Box::new(endpoint))),
+            Ok(None) => {}
+            Err(error) => eprintln!("Japka could not initialize quiche: {error}"),
+        }
+        quinn::Endpoint::server((*generation.quic).clone(), local).map(Self::Quinn)
+    }
+
+    async fn serve(self, app: Router, live: crate::reload::Live) -> io::Result<()> {
+        match self {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Self::Kit(endpoint) => endpoint.serve(app, live).await,
+            Self::Quinn(endpoint) => serve_h3_quinn(endpoint, app, live).await,
+        }
+    }
+}
+
+async fn serve_h3_quinn(
+    endpoint: quinn::Endpoint,
+    app: Router,
+    mut live: crate::reload::Live,
+) -> io::Result<()> {
+    let update_endpoint = |live: &crate::reload::Live| {
+        if let Some(tls) = &live.borrow().tls {
+            endpoint.set_server_config(Some((*tls.quic).clone()));
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            if let Some(kit) = &tls.kit {
+                kit.discard_pem();
+            }
+        }
+    };
+    update_endpoint(&live);
+    eprintln!("Japka HTTP/3 backend: Quinn");
+    loop {
+        tokio::task::consume_budget().await;
+        tokio::select! {
+            // Quinn also consults this configuration when handling Initial packets.
+            Ok(()) = live.changed(), if cfg!(unix) => update_endpoint(&live),
+            incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else { return Err(io::Error::other("QUIC endpoint closed")); };
+                let config = live.borrow().tls.as_ref().expect("TLS listener always has credentials").quic.clone();
+                let Ok(connecting) = incoming.accept_with(config) else { continue };
+                let app = app.clone();
+                tokio::spawn(async move {
+                    let Ok(conn) = connecting.await else {return};
+                    if let Err(error) = serve_h3(conn, app).await { eprintln!("HTTP/3 connection: {error}"); }
+                });
             }
         }
     }
@@ -525,23 +594,7 @@ async fn h3_request(
     };
     let is_head = request.method() == Method::HEAD;
     let response = app.oneshot(request.map(|_| request_body)).await?;
-    let mut response = normalize_headers(response);
-    if !response.headers().contains_key(axum::http::header::DATE) {
-        let date = httpdate::fmt_http_date(std::time::SystemTime::now());
-        response
-            .headers_mut()
-            .insert(axum::http::header::DATE, date.parse()?);
-    }
-    let status = response.status();
-    let bodyless_status = status.is_informational()
-        || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED);
-    if is_head
-        && !bodyless_status
-        && !response.headers().contains_key(CONTENT_LENGTH)
-        && let Some(length) = response.body().size_hint().exact()
-    {
-        response.headers_mut().insert(CONTENT_LENGTH, length.into());
-    }
+    let (response, bodyless_status) = h3_response_head(response, is_head);
     let (parts, mut body) = response.into_parts();
     send.send_response(Response::from_parts(parts, ())).await?;
     if is_head || bodyless_status {
@@ -564,4 +617,29 @@ async fn h3_request(
     }
     send.finish().await?;
     Ok(())
+}
+
+fn h3_response_head(
+    response: axum::response::Response,
+    is_head: bool,
+) -> (axum::response::Response, bool) {
+    let mut response = normalize_headers(response);
+    if !response.headers().contains_key(axum::http::header::DATE) {
+        let date = httpdate::fmt_http_date(std::time::SystemTime::now());
+        response.headers_mut().insert(
+            axum::http::header::DATE,
+            date.parse().expect("valid HTTP date"),
+        );
+    }
+    let status = response.status();
+    let bodyless_status = status.is_informational()
+        || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED);
+    if is_head
+        && !bodyless_status
+        && !response.headers().contains_key(CONTENT_LENGTH)
+        && let Some(length) = response.body().size_hint().exact()
+    {
+        response.headers_mut().insert(CONTENT_LENGTH, length.into());
+    }
+    (response, bodyless_status)
 }

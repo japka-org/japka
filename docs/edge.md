@@ -6,6 +6,8 @@ Japka uses the same port for TCP (TLS 1.2 and TLS 1.3, negotiating HTTP/2 or HTT
 
 Eligible HTTP/1.1 downloads can use sendfile on Linux with kTLS. HTTP/2,
 HTTP/3, and HTTPS connections without kTLS use buffered file delivery.
+
+On Linux, macOS and Windows, HTTP/3 uses HTTP Kit with quiche for a single default certificate, whether supplied by TLS environment variables or a JSON file. Named certificates and managed host TLS use Quinn for SNI selection. The quiche listener advertises that clients should reconnect after an intentional network change.
 [Static file settings](static-io.md)
 
 ## Redirect plaintext HTTP

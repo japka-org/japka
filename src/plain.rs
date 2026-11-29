@@ -12,8 +12,8 @@ use std::{io, net::SocketAddr, time::Duration};
 mod dispatch_workers;
 #[cfg(any(windows, target_os = "linux"))]
 mod file_writer;
-mod https_peer;
-mod https_timer;
+mod header_timer;
+mod peer;
 mod prefetched;
 mod short;
 mod workers;
@@ -64,7 +64,7 @@ where
     config.header_read_timeout = header_timeout;
     config.keep_alive_timeout = header_timeout;
     config.body_read_timeout = None;
-    let timer = https_timer::HeaderTimer::default();
+    let timer = header_timer::HeaderTimer::default();
     let Https {
         peer,
         sni,
@@ -76,9 +76,8 @@ where
     };
     #[cfg(target_os = "linux")]
     let write = file_writer::FileWriter { inner: write };
-    use axum::body::HttpBody;
-    let activity = std::sync::Arc::new(https_peer::Activity::default());
-    let read = https_peer::Reader::new(read, activity.clone());
+    let activity = std::sync::Arc::new(peer::Activity::default());
+    let read = peer::Reader::new(read, bytes::Bytes::new(), activity.clone(), false);
     let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
         timer.reset();
         let app = app.clone();
@@ -87,21 +86,12 @@ where
         async move {
             let mut req = request(peer, transport, req);
             req.extensions_mut().insert(sni);
-            // The tunnel owns both halves after a WebSocket upgrade.
-            let guard = (!req.headers().contains_key(axum::http::header::UPGRADE))
-                .then(|| activity.begin());
-            let mut response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-            if let Some(guard) = guard
-                && !response.body().is_end_stream()
-            {
-                use http_body_util::BodyExt;
-                response = response.map(|body| {
-                    axum::body::Body::new(body.map_frame(move |frame| {
-                        let _hold = &guard;
-                        frame
-                    }))
-                });
-            }
+            let watch = !req.headers().contains_key(axum::http::header::UPGRADE);
+            let response = activity
+                .respond(watch, async {
+                    tower::ServiceExt::oneshot(app, req).await.unwrap()
+                })
+                .await;
             crate::edge::normalize_headers(response)
         }
     });
@@ -155,6 +145,11 @@ async fn serve_socket(
     stream.get_ref().set_nodelay(true)?;
     let mut config = ServerConfig::default();
     config.read_buffer_size = 1024;
+    if !transport.regions && !transport.static_only {
+        // Retain the former public HTTP/1 listener's request limits.
+        config.limits.max_head_size = 408 * 1024;
+        config.body_read_timeout = None;
+    }
     let idle = config.keep_alive_timeout.unwrap();
     let mut pending = bytes::BytesMut::with_capacity(1024);
     let preface_timeout = idle.min(Duration::from_secs(30));
@@ -186,6 +181,10 @@ async fn serve_socket(
         Ok(Err(error)) => return Err(error),
         Err(_) => return Ok(()),
     }
+    if !transport.regions {
+        let (read, write) = stream.split();
+        return serve_socket_h1(read, write, peer, app, transport, config, pending).await;
+    }
     #[cfg(windows)]
     let socket = crate::transmitfile::socket(stream.get_ref())?;
     let (read, write) = stream.split();
@@ -195,8 +194,22 @@ async fn serve_socket(
         #[cfg(windows)]
         socket,
     };
-    let mut write = write;
+    serve_socket_h1(read, write, peer, app, transport, config, pending).await
+}
+
+async fn serve_socket_h1<W: Write + SendFile + SpliceWrite>(
+    read: http_kit_io::ReadHalf<http_kit_io::tokio::TcpStream>,
+    mut write: W,
+    peer: SocketAddr,
+    app: PlainApp,
+    transport: Transport,
+    config: ServerConfig,
+    mut pending: bytes::BytesMut,
+) -> io::Result<()> {
+    let idle = config.keep_alive_timeout.unwrap();
     let tcp = read.get_ref().get_ref();
+    let mut watch_peer =
+        (!transport.regions && !transport.static_only).then(|| short::Peer::new(tcp));
     loop {
         if pending.is_empty() {
             pending.reserve(1024);
@@ -220,6 +233,8 @@ async fn serve_socket(
             app.clone(),
             peer,
             transport,
+            &config.limits,
+            watch_peer.as_mut(),
         ))
         .await?
         {
@@ -228,11 +243,53 @@ async fn serve_socket(
             None => break,
         }
     }
+    if watch_peer.is_some_and(|peer| !peer.eof) {
+        return Box::pin(serve_buffered_h1(
+            read,
+            write,
+            config,
+            app,
+            peer,
+            transport,
+            pending.freeze(),
+        ))
+        .await;
+    }
     let read = prefetched::Reader::new(pending.freeze(), read);
     Box::pin(serve_h1(read, write, config, Tokio, |req| {
         dispatch(app.clone(), peer, transport, req)
     }))
     .await
+}
+
+async fn serve_buffered_h1<R, W>(
+    read: R,
+    write: W,
+    config: ServerConfig,
+    app: PlainApp,
+    peer: SocketAddr,
+    transport: Transport,
+    pending: bytes::Bytes,
+) -> io::Result<()>
+where
+    R: ReadOwned + SpliceRead,
+    W: Write + SendFile + SpliceWrite,
+{
+    let timer = header_timer::HeaderTimer::default();
+    let activity = std::sync::Arc::new(peer::Activity::default());
+    let read = peer::Reader::new(read, pending, activity.clone(), true);
+    let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
+        timer.reset();
+        let activity = activity.clone();
+        let watch = !req.headers().contains_key(axum::http::header::UPGRADE);
+        let response = dispatch(app.clone(), peer, transport, req);
+        async move { activity.respond(watch, response).await }
+    });
+    tokio::select! {
+        biased;
+        result = serve => result,
+        result = read.closed() => result,
+    }
 }
 
 async fn serve_h1<R, W, T, F>(
@@ -350,7 +407,7 @@ async fn dispatch(
     transport: Transport,
     req: Request,
 ) -> axum::response::Response {
-    app.respond(request(peer, transport, req)).await
+    crate::edge::normalize_headers(app.respond(request(peer, transport, req)).await)
 }
 
 fn request(peer: SocketAddr, transport: Transport, req: Request) -> axum::extract::Request {
@@ -362,7 +419,10 @@ fn request(peer: SocketAddr, transport: Transport, req: Request) -> axum::extrac
 }
 
 async fn respond(response: impl Future<Output = axum::response::Response>) -> Response {
-    let response = response.await;
+    kit_response(response.await)
+}
+
+pub(crate) fn kit_response(response: axum::response::Response) -> Response {
     let (mut parts, body) = response.into_parts();
     let body = match parts.extensions.remove::<FileRegion>() {
         // The full encoder's file-send API takes usize, even when HTTP framing

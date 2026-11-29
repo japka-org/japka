@@ -6,13 +6,13 @@ use axum::{
     http::{Method, uri::Scheme},
 };
 use futures_util::future::Either;
-use hyper_rustls::{ConfigBuilderExt, HttpsConnector, HttpsConnectorBuilder};
-use std::sync::atomic::AtomicBool;
-use tokio::time::{Instant, timeout_at};
-use tokio_rustls::rustls::{
+use http_kit_tls::rustls::{
     self, RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
+use hyper_rustls::{ConfigBuilderExt, HttpsConnector, HttpsConnectorBuilder};
+use std::sync::atomic::AtomicBool;
+use tokio::time::{Instant, timeout_at};
 
 pub struct Endpoint {
     pub scheme: Scheme,

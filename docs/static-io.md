@@ -20,8 +20,8 @@ matching validators skip reads of the body. Small files through 64 KiB use
 batched buffered reads and can share the response within a request group.
 
 The same plaintext port accepts static, proxy, and WebSocket requests.
-It supports HTTP/1 and prior-knowledge HTTP/2. Filesystems that do not
-support sendfile use buffered reads.
+It supports HTTP/1 and prior-knowledge HTTP/2 even when direct file transfer
+is disabled. Filesystems that do not support sendfile use buffered reads.
 
 On Linux, eligible HTTPS HTTP/1.1 GETs larger than 64 KiB can also use
 `sendfile` when the connection uses kernel TLS (kTLS). Japka requires Linux

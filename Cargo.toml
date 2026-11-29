@@ -17,15 +17,14 @@ http-kit = { version = "=0.8.2", default-features = false, features = ["fs"] }
 http-kit-h1 = { version = "=0.6.2", features = ["fs"] }
 http-kit-io = { version = "=0.6.2", features = ["tokio"] }
 http-kit-tls = { version = "=0.4.2", features = ["kernel"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["tokio"] }
 base64 = "0.22"
 ring = "0.17"
 httpdate = "1.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync", "fs", "signal"] }
 tower-http = { version = "0.6", features = ["fs", "compression-gzip"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "server-auto", "service"] }
-tower = { version = "0.5", features = ["make", "util"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "service"] }
+tower = { version = "0.5", features = ["util"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
@@ -33,7 +32,7 @@ bytes = "1"
 http-body-util = "0.1"
 async-stream = "0.3"
 ipnet = "2"
-hyper = "=1.13.0"
+hyper = { version = "=1.13.0", features = ["http2", "server"] }
 mime_guess = "2"
 tokio-util = { version = "0.7", features = ["compat", "io"] }
 serde = { version = "1", features = ["derive"] }
@@ -44,6 +43,9 @@ hyper-rustls = { version = "0.27.10", default-features = false, features = ["nat
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+http-kit-h3 = { version = "=0.6.2", features = ["fs"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 socket2 = "0.6"

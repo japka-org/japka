@@ -1,4 +1,4 @@
-//! Observe peer closure while the HTTP/1 writer waits on a response body.
+//! Observe peer closure while an HTTP/1 response is pending.
 use super::prefetched;
 use bytes::Bytes;
 use http_kit_io::{BufResult, IoBufMut, Read, ReadOwned, Received, SpliceRead};
@@ -12,16 +12,17 @@ use std::{
 };
 use tokio::sync::{Mutex, Notify};
 
-const MAX_PREFETCH: usize = 8 * 1024;
+pub(super) const MAX_PREFETCH: usize = 8 * 1024;
 
 #[derive(Default)]
 pub(super) struct Activity {
     responding: AtomicBool,
+    disconnected: AtomicBool,
     changed: Notify,
 }
 
 impl Activity {
-    pub(super) fn begin(self: &Arc<Self>) -> ResponseGuard {
+    fn begin(self: &Arc<Self>) -> ResponseGuard {
         self.responding.store(true, Ordering::Relaxed);
         self.changed.notify_one();
         ResponseGuard(self.clone())
@@ -30,9 +31,33 @@ impl Activity {
     fn is_responding(&self) -> bool {
         self.responding.load(Ordering::Relaxed)
     }
+
+    pub(super) async fn respond(
+        self: &Arc<Self>,
+        watch: bool,
+        response: impl Future<Output = axum::response::Response>,
+    ) -> axum::response::Response {
+        use axum::body::{Body, HttpBody};
+        use http_body_util::BodyExt;
+        // The tunnel owns both halves after an upgrade.
+        let guard = watch.then(|| self.begin());
+        let response = response.await;
+        if let Some(guard) = guard
+            && !response.body().is_end_stream()
+        {
+            response.map(|body| {
+                Body::new(body.map_frame(move |frame| {
+                    let _hold = &guard;
+                    frame
+                }))
+            })
+        } else {
+            response
+        }
+    }
 }
 
-pub(super) struct ResponseGuard(Arc<Activity>);
+struct ResponseGuard(Arc<Activity>);
 
 impl Drop for ResponseGuard {
     fn drop(&mut self) {
@@ -44,13 +69,20 @@ impl Drop for ResponseGuard {
 pub(super) struct Reader<R> {
     inner: Rc<Mutex<prefetched::Reader<R>>>,
     activity: Arc<Activity>,
+    close_on_eof: bool,
 }
 
 impl<R: Read> Reader<R> {
-    pub(super) fn new(read: R, activity: Arc<Activity>) -> Self {
+    pub(super) fn new(
+        read: R,
+        pending: Bytes,
+        activity: Arc<Activity>,
+        close_on_eof: bool,
+    ) -> Self {
         Self {
-            inner: Rc::new(Mutex::new(prefetched::Reader::new(Bytes::new(), read))),
+            inner: Rc::new(Mutex::new(prefetched::Reader::new(pending, read))),
             activity,
+            close_on_eof,
         }
     }
 
@@ -58,18 +90,22 @@ impl<R: Read> Reader<R> {
         Self {
             inner: self.inner.clone(),
             activity: self.activity.clone(),
+            close_on_eof: self.close_on_eof,
         }
     }
 
     pub(super) async fn closed(&self) -> io::Result<()> {
         let activity = &self.activity;
         loop {
+            if activity.disconnected.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             if !activity.is_responding() {
                 activity.changed.notified().await;
                 continue;
             }
             let mut read = self.inner.lock().await;
-            let remaining = MAX_PREFETCH - read.pending_len();
+            let remaining = MAX_PREFETCH.saturating_sub(read.pending_len());
             if !activity.is_responding() || remaining == 0 {
                 drop(read);
                 activity.changed.notified().await;
@@ -81,8 +117,13 @@ impl<R: Read> Reader<R> {
                 result = read.prefetch(remaining.min(1024)) => result?,
             };
             if n == 0 {
-                // The HTTP driver may already hold a pipelined request. Stop
-                // probing and let the driver finish before it sees the EOF.
+                // The driver can also have private read-ahead. Only bytes
+                // still in this wrapper are visible to the watcher.
+                if self.close_on_eof && read.pending_len() == 0 {
+                    return Ok(());
+                }
+                // Let the driver drain known pipelined bytes. TLS also
+                // allows an EOF when nothing remains in this wrapper.
                 drop(read);
                 return std::future::pending().await;
             }
@@ -93,7 +134,16 @@ impl<R: Read> Reader<R> {
 impl<R: Read> Read for Reader<R> {
     async fn read<B: IoBufMut>(&mut self, buf: B) -> BufResult<usize, B> {
         self.activity.changed.notify_one();
-        self.inner.lock().await.read(buf).await
+        let result = self.inner.lock().await.read(buf).await;
+        if self.close_on_eof
+            && self.activity.is_responding()
+            && !matches!(result.0, Ok(n) if n != 0)
+        {
+            // The body pump may observe closure before the response watcher.
+            self.activity.disconnected.store(true, Ordering::Relaxed);
+            self.activity.changed.notify_one();
+        }
+        result
     }
 }
 
@@ -110,7 +160,7 @@ impl<R: Read> ReadOwned for Reader<R> {
 impl<R: SpliceRead> SpliceRead for Reader<R> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn can_splice(&self) -> bool {
-        self.inner.try_lock().is_ok_and(|read| read.can_splice())
+        !self.close_on_eof && self.inner.try_lock().is_ok_and(|read| read.can_splice())
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

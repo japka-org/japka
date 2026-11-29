@@ -18,7 +18,6 @@ mod streams;
 
 mod upstream;
 mod websocket;
-use axum::serve::ListenerExt;
 use axum::{
     Router,
     body::Body,
@@ -139,25 +138,20 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
     if routing::has_traversal_segment(req.uri().path()) {
         return error_page(StatusCode::BAD_REQUEST);
     }
-    let downstream = if websocket::requests_upgrade(req.headers()) {
-        if req.method() != axum::http::Method::GET
+    let upgrade = websocket::requests_upgrade(req.headers());
+    if upgrade
+        && (req.method() != axum::http::Method::GET
             || req.version() != axum::http::Version::HTTP_11
             || !websocket::connection_upgrade(req.headers())
             || !axum::body::HttpBody::is_end_stream(req.body())
-        {
-            return error_page(StatusCode::BAD_REQUEST);
-        }
-        let Some(upgrade) = websocket::downstream(&mut req) else {
-            return error_page(StatusCode::BAD_REQUEST);
-        };
-        Some(upgrade)
-    } else {
-        None
-    };
+            || req.extensions().get::<websocket::KitUpgrade>().is_none())
+    {
+        return error_page(StatusCode::BAD_REQUEST);
+    }
     *req.version_mut() = axum::http::Version::HTTP_11;
     strip_hop_headers(req.headers_mut());
-    let handshake = if let Some(downstream) = downstream {
-        let Some(handshake) = websocket::Handshake::new(downstream, req.headers()) else {
+    let handshake = if upgrade {
+        let Some(handshake) = websocket::Handshake::new(req.headers()) else {
             return error_page(StatusCode::BAD_REQUEST);
         };
         websocket::set_upgrade_headers(req.headers_mut());
@@ -664,8 +658,7 @@ async fn run(
     let app = initial_policies.apply_inner(app, live.clone());
     let app = edge::redirect_from_env(app)?;
     let app = initial_policies.apply_access(app);
-    let (app, logging) = access_log::configure(app)?;
-    let requires_client_addr = logging || initial_policies.requires_client_addr();
+    let app = access_log::configure(app)?;
     let compression = initial_policies.compression_enabled();
     let address = match env_utf8("LISTEN")? {
         Some(value) => value,
@@ -740,45 +733,19 @@ async fn run(
             },
         ));
     }
-    if enable_sendfile && !compression {
-        let transport = plain::Transport {
-            regions: true,
-            static_only: false,
+    let transport = plain::Transport {
+        regions: enable_sendfile && !compression,
+        static_only: false,
+    };
+    if let Some(reactors) = reactors {
+        let outcome = tokio::select! {
+            result = reactors.serve(listener, app, transport) => result,
+            _ = shutdown_signal() => Ok(()),
         };
-        if let Some(reactors) = reactors {
-            let outcome = tokio::select! {
-                result = reactors.serve(listener, app, transport) => result,
-                _ = shutdown_signal() => Ok(()),
-            };
-            access_log::flush();
-            return outcome;
-        }
-        jobs.spawn_local(plain::serve(listener, app, transport));
-    } else {
-        jobs.spawn(async move {
-            let listener = listener.tap_io(|stream| {
-                if let Err(error) = stream.set_nodelay(true) {
-                    eprintln!("could not set TCP_NODELAY on client socket: {error}");
-                }
-            });
-            if requires_client_addr {
-                axum::serve(
-                    listener,
-                    app.router
-                        .into_make_service_with_connect_info::<std::net::SocketAddr>(),
-                )
-                .await
-            } else if app.direct.is_none() {
-                axum::serve(listener, app.router).await
-            } else {
-                let service = tower::service_fn(move |req| {
-                    let app = app.clone();
-                    async move { Ok::<_, std::convert::Infallible>(app.respond(req).await) }
-                });
-                axum::serve(listener, tower::make::Shared::new(service)).await
-            }
-        });
+        access_log::flush();
+        return outcome;
     }
+    jobs.spawn_local(plain::serve(listener, app, transport));
     let outcome = tokio::select! {
         result = jobs.join_next() => {
             result

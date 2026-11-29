@@ -28,6 +28,11 @@ jobs:
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
           [[ "$latest" == "$GITHUB_REF_NAME" && "$latest" == "v$version" ]]
+      - name: Install HTTP/3 build dependencies
+        if: inputs.registry == 'crates.io'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake clang libclang-dev
       - name: Publish crate
         if: inputs.registry == 'crates.io'
         env:

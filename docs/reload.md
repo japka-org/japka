@@ -2,6 +2,8 @@
 
 On Unix, send SIGHUP to replace HTTP routes and per-host static roots and rotate the certificates used by the existing HTTPS and HTTP/3 listeners. Japka keeps its listening sockets open. New requests on existing keep-alive connections use the current routes. Requests already routed, active downloads, and established WebSocket tunnels continue on their original upstream. A client sees the new certificate on a new full TLS handshake.
 
+When HTTP Kit serves HTTP/3, changing its certificate or adding named certificates drains the current QUIC connections for up to five seconds. New HTTP/3 handshakes resume on the same UDP socket after the drain. Clients with unfinished requests may need to reconnect. If named certificates require a switch to Quinn, that listener keeps Quinn until the next process start.
+
 ## Start with a configuration file
 
 Save the following as `japka.json`. The `routes` array uses the [HTTP routing format](routing.md). Each certificate path in the file is relative to the directory containing `japka.json`, unless absolute.

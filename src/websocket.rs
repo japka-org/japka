@@ -7,7 +7,6 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hyper::{body::Incoming, upgrade::OnUpgrade};
-use hyper_util::rt::TokioIo;
 use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 
 fn contains_token(headers: &HeaderMap, name: header::HeaderName, token: &str) -> bool {
@@ -39,23 +38,8 @@ pub fn set_upgrade_headers(headers: &mut HeaderMap) {
     );
 }
 
-pub enum Downstream {
-    Hyper(OnUpgrade),
-    Kit,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct KitUpgrade;
-
-pub fn downstream(req: &mut axum::extract::Request) -> Option<Downstream> {
-    if req.extensions().get::<KitUpgrade>().is_some() {
-        Some(Downstream::Kit)
-    } else {
-        req.extensions_mut()
-            .remove::<OnUpgrade>()
-            .map(Downstream::Hyper)
-    }
-}
 
 type TunnelParts = (OnUpgrade, Option<Lease>);
 
@@ -69,13 +53,12 @@ impl Tunnel {
 }
 
 pub struct Handshake {
-    downstream: Downstream,
     accept: String,
     protocols: Vec<header::HeaderValue>,
 }
 
 impl Handshake {
-    pub fn new(downstream: Downstream, headers: &HeaderMap) -> Option<Self> {
+    pub fn new(headers: &HeaderMap) -> Option<Self> {
         if single_value(headers, header::SEC_WEBSOCKET_VERSION)
             .and_then(|value| value.to_str().ok())
             .is_none_or(|version| version.trim() != "13")
@@ -96,7 +79,6 @@ impl Handshake {
         digest.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
 
         Some(Self {
-            downstream,
             accept: STANDARD.encode(digest.finish()),
             protocols: headers
                 .get_all(header::SEC_WEBSOCKET_PROTOCOL)
@@ -160,23 +142,10 @@ pub fn switch_protocols(
     set_upgrade_headers(response.headers_mut());
     response.headers_mut().remove(header::CONTENT_LENGTH);
 
-    let Downstream::Hyper(downstream) = handshake.downstream else {
-        response
-            .extensions_mut()
-            .insert(Tunnel(std::sync::Arc::new(std::sync::Mutex::new(Some((
-                upstream, lease,
-            ))))));
-        return response.map(|_| Body::empty());
-    };
-    tokio::spawn(async move {
-        let _lease = lease;
-        if let Ok((downstream, upstream)) = tokio::try_join!(downstream, upstream) {
-            let _ = tokio::io::copy_bidirectional(
-                &mut TokioIo::new(downstream),
-                &mut TokioIo::new(upstream),
-            )
-            .await;
-        }
-    });
+    response
+        .extensions_mut()
+        .insert(Tunnel(std::sync::Arc::new(std::sync::Mutex::new(Some((
+            upstream, lease,
+        ))))));
     response.map(|_| Body::empty())
 }

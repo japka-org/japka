@@ -8,7 +8,11 @@ Install the CLI with Cargo to serve files from your machine, run the published c
 
 ## Install with Cargo
 
-With a stable Rust toolchain on your path, install Japka from crates.io. You can run this from any directory.
+Install Japka from crates.io with a stable Rust toolchain. Linux, macOS and Windows source builds also need CMake 3.22 or newer and native tools to build the HTTP/3 TLS dependency.
+
+- On Debian or Ubuntu, install `build-essential cmake clang libclang-dev`.
+- On macOS, install the Xcode Command Line Tools and CMake.
+- On Windows x86-64, install the Visual Studio C++ Build Tools, CMake, LLVM and NASM. If bindgen cannot find LLVM, set `LIBCLANG_PATH` to the LLVM `bin` directory.
 
 ```sh
 cargo install japka

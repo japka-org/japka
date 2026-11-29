@@ -17,7 +17,7 @@ class Origin(BaseHTTPRequestHandler):
 
     def do_POST(self):
         assert self.path == TARGET
-        assert self.headers["Host"] == "backend"
+        assert self.headers["Host"] == f"127.0.0.1:{self.server.server_port}"
         assert self.headers["X-Long"] == LONG_HEADER
         assert self.headers.get("X-First-Hop") is None
         assert self.headers.get("X-Second-Hop") is None

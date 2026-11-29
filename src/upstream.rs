@@ -33,14 +33,10 @@ impl Endpoint {
     }
 
     pub fn host_header(&self) -> header::HeaderValue {
-        if self.scheme == Scheme::HTTPS {
-            self.authority
-                .as_str()
-                .parse()
-                .expect("validated authority")
-        } else {
-            header::HeaderValue::from_static("backend")
-        }
+        self.authority
+            .as_str()
+            .parse()
+            .expect("validated authority")
     }
 }
 

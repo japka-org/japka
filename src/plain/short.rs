@@ -1,20 +1,9 @@
 //! Serve complete bodyless heads without retaining a streaming exchange while idle.
-use super::{Transport, dispatch, peer::MAX_PREFETCH};
+use super::{Transport, dispatch};
 use crate::PlainApp;
 use http_kit::{Body, FileRegion, Request};
 use http_kit_io::{BufResult, Write};
 use std::{io, net::SocketAddr};
-
-pub(super) struct Peer<'a> {
-    socket: &'a tokio::net::TcpStream,
-    pub(super) eof: bool,
-}
-
-impl<'a> Peer<'a> {
-    pub(super) fn new(socket: &'a tokio::net::TcpStream) -> Self {
-        Self { socket, eof: false }
-    }
-}
 
 pub(super) async fn short_request<W: Write + http_kit_io::SendFile>(
     pending: &mut bytes::BytesMut,
@@ -23,7 +12,6 @@ pub(super) async fn short_request<W: Write + http_kit_io::SendFile>(
     peer: SocketAddr,
     transport: Transport,
     limits: &http_kit_h1::Limits,
-    watch: Option<&mut Peer<'_>>,
 ) -> io::Result<Option<bool>> {
     use axum::http::Method;
     use bytes::Buf;
@@ -39,58 +27,16 @@ pub(super) async fn short_request<W: Write + http_kit_io::SendFile>(
     {
         return Ok(None);
     }
-    let watch = watch.filter(|peer| {
-        !peer.eof
-            && !request
-                .parts
-                .headers
-                .contains_key(axum::http::header::UPGRADE)
-    });
     pending.advance(pending.len() - head.len());
     let info = request.info();
-    let exchange = async {
-        let response = dispatch(
-            app,
-            peer,
-            transport,
-            Request::from_parts(request.parts, Body::empty()),
-        )
-        .await;
-        send_response(writer, &info, response).await.map(Some)
-    };
-    if let Some(peer) = watch {
-        tokio::select! {
-            biased;
-            result = exchange => result,
-            result = watch_peer(peer, pending) => result.map(|()| Some(false)),
-        }
-    } else {
-        exchange.await
-    }
-}
-
-async fn watch_peer(peer: &mut Peer<'_>, pending: &mut bytes::BytesMut) -> io::Result<()> {
-    use bytes::BufMut;
-    while pending.len() < MAX_PREFETCH {
-        let capacity = (MAX_PREFETCH - pending.len()).min(1024);
-        peer.socket.readable().await?;
-        pending.reserve(capacity);
-        match peer
-            .socket
-            .try_read_buf(&mut (&mut *pending).limit(capacity))
-        {
-            Ok(0) if pending.is_empty() => return Ok(()),
-            Ok(0) => {
-                // Let the driver drain requests queued before the half-close.
-                peer.eof = true;
-                break;
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error),
-        }
-    }
-    std::future::pending().await
+    let response = dispatch(
+        app,
+        peer,
+        transport,
+        Request::from_parts(request.parts, Body::empty()),
+    )
+    .await;
+    send_response(writer, &info, response).await.map(Some)
 }
 
 async fn flush<W: Write>(writer: &mut W, chunks: &mut Vec<bytes::Bytes>) -> io::Result<()> {

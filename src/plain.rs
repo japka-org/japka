@@ -77,7 +77,7 @@ where
     #[cfg(target_os = "linux")]
     let write = file_writer::FileWriter { inner: write };
     let activity = std::sync::Arc::new(peer::Activity::default());
-    let read = peer::Reader::new(read, bytes::Bytes::new(), activity.clone(), false);
+    let read = peer::Reader::new(read, bytes::Bytes::new(), activity.clone());
     let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
         timer.reset();
         let app = app.clone();
@@ -183,6 +183,18 @@ async fn serve_socket(
     }
     if !transport.regions {
         let (read, write) = stream.split();
+        if !transport.static_only {
+            return Box::pin(serve_buffered_h1(
+                read,
+                write,
+                config,
+                app,
+                peer,
+                transport,
+                pending.freeze(),
+            ))
+            .await;
+        }
         return serve_socket_h1(read, write, peer, app, transport, config, pending).await;
     }
     #[cfg(windows)]
@@ -208,8 +220,6 @@ async fn serve_socket_h1<W: Write + SendFile + SpliceWrite>(
 ) -> io::Result<()> {
     let idle = config.keep_alive_timeout.unwrap();
     let tcp = read.get_ref().get_ref();
-    let mut watch_peer =
-        (!transport.regions && !transport.static_only).then(|| short::Peer::new(tcp));
     loop {
         if pending.is_empty() {
             pending.reserve(1024);
@@ -234,7 +244,6 @@ async fn serve_socket_h1<W: Write + SendFile + SpliceWrite>(
             peer,
             transport,
             &config.limits,
-            watch_peer.as_mut(),
         ))
         .await?
         {
@@ -242,18 +251,6 @@ async fn serve_socket_h1<W: Write + SendFile + SpliceWrite>(
             Some(false) => return Ok(()),
             None => break,
         }
-    }
-    if watch_peer.is_some_and(|peer| !peer.eof) {
-        return Box::pin(serve_buffered_h1(
-            read,
-            write,
-            config,
-            app,
-            peer,
-            transport,
-            pending.freeze(),
-        ))
-        .await;
     }
     let read = prefetched::Reader::new(pending.freeze(), read);
     Box::pin(serve_h1(read, write, config, Tokio, |req| {
@@ -277,12 +274,17 @@ where
 {
     let timer = header_timer::HeaderTimer::default();
     let activity = std::sync::Arc::new(peer::Activity::default());
-    let read = peer::Reader::new(read, pending, activity.clone(), true);
+    let read = peer::Reader::new(read, pending, activity.clone());
     let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
         timer.reset();
         let activity = activity.clone();
         let watch = !req.headers().contains_key(axum::http::header::UPGRADE);
-        let response = dispatch(app.clone(), peer, transport, req);
+        let response = dispatch(
+            app.clone(),
+            peer,
+            transport,
+            req.map(|body| activity.watch_upload(body)),
+        );
         async move { activity.respond(watch, response).await }
     });
     tokio::select! {

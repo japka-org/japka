@@ -39,6 +39,8 @@ class Origin(BaseHTTPRequestHandler):
                 b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nfirst"
             )
         if self.path.endswith("upload"):
+            if self.headers.get("Transfer-Encoding") == "chunked":
+                assert int(self.rfile.readline(), 16) == 1
             assert self.rfile.read(1) == b"x"
         closed = Event()
         self.server.exchanges.put((self.path, closed))
@@ -56,12 +58,14 @@ class Origin(BaseHTTPRequestHandler):
         pass
 
 
-def check_cancellation(port, origin, method, phase):
+def check_cancellation(port, origin, method, phase, *, reset=True):
     path = f"/api/{method.lower()}-{phase}"
     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
         head = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\n".encode()
         if phase == "upload":
             client.sendall(head + b"Content-Length: 100\r\n\r\nx")
+        elif phase == "chunked-upload":
+            client.sendall(head + b"Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n")
         elif method == "POST":
             client.sendall(head + b"Content-Length: 0\r\n\r\n")
         else:
@@ -73,36 +77,35 @@ def check_cancellation(port, origin, method, phase):
                 response.begin()
                 assert response.status == 200
                 assert response.read(5) == b"first"
-        linger_format = "HH" if os.name == "nt" else "ii"
-        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, pack(linger_format, 1, 0))
-    assert closed.wait(3), f"upstream still open after disconnect at {path}"
+        if reset:
+            linger_format = "HH" if os.name == "nt" else "ii"
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, pack(linger_format, 1, 0))
+        else:
+            client.shutdown(socket.SHUT_WR)
+            assert closed.wait(3), f"upstream still open after incomplete upload at {path}"
+    if reset:
+        assert closed.wait(3), f"upstream still open after reset at {path}"
 
 
-def check_half_closed_pipeline(port, origin, method):
-    path = f"/api/{method.lower()}-pipeline"
+def check_half_close(port, origin, method, *, pipeline):
+    path = f"/api/{method.lower()}-{'pipeline' if pipeline else 'isolated-pipeline'}"
     first = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n".encode()
     second = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
-        if method == "GET":
-            client.sendall(first + second)
-            client.shutdown(socket.SHUT_WR)
-        else:
-            # Put the second head in the watcher's prefetch buffer. Kit's
-            # private read-ahead is unavailable to the disconnect watcher.
-            client.sendall(first)
+        client.sendall(first + second if pipeline else first)
         seen, release = origin.exchanges.get(timeout=5)
         assert seen == path
         try:
-            if method == "POST":
-                client.sendall(second)
-                client.shutdown(socket.SHUT_WR)
+            client.shutdown(socket.SHUT_WR)
             # Let the watcher observe EOF while the first response is stalled.
             sleep(0.15)
         finally:
             release.set()
         with client.makefile("rb") as reader:
-            for body in (b"first", b"ready"):
-                read_exact_body(reader, read_head(reader), body)
+            read_exact_body(reader, read_head(reader), b"first")
+            if pipeline:
+                read_exact_body(reader, read_head(reader), b"ready")
+            assert reader.read(1) == b""
 
 
 def check_http1(port, compression):
@@ -179,11 +182,14 @@ def main():
                             TOKIO_WORKER_THREADS="2")
             with launch([JAPKA], dict(env, JAPKA_SENDFILE="0", JAPKA_FIXED_UPSTREAM="1")) as port:
                 check_http1(port, False)
-                for method in ("GET", "POST"):
+                for method in ("POST", "GET"):
                     for phase in ("head", "body"):
                         check_cancellation(port, origin, method, phase)
-                    check_half_closed_pipeline(port, origin, method)
+                    for pipeline in (True, False):
+                        check_half_close(port, origin, method, pipeline=pipeline)
                 check_cancellation(port, origin, "POST", "upload")
+                for phase in ("upload", "chunked-upload"):
+                    check_cancellation(port, origin, "POST", phase, reset=False)
             with launch([JAPKA], dict(env, JAPKA_SENDFILE="1", COMPRESS="1",
                                       JAPKA_FIXED_UPSTREAM="0", ALLOW_IPS="127.0.0.1")) as port:
                 check_http1(port, True)

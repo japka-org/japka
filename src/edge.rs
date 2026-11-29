@@ -11,7 +11,7 @@ use bytes::Buf;
 use futures_util::FutureExt;
 use http_body_util::{BodyExt, StreamBody};
 use hyper_util::{
-    rt::{TokioExecutor, TokioIo, TokioTimer},
+    rt::{TokioExecutor, TokioIo},
     service::TowerToHyperService,
 };
 use std::{collections::HashSet, io, path::Path, sync::Arc, time::Duration};
@@ -21,6 +21,7 @@ use tokio_rustls::{TlsAcceptor, rustls};
 use tower::{ServiceBuilder, ServiceExt};
 
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+mod http1;
 const MAX_H2_STREAMS: u32 = 256;
 const MAX_H3_HEADER_BYTES: u64 = 64 * 1024;
 
@@ -264,7 +265,8 @@ async fn serve_tcp(
     if let Err(error) = stream.set_nodelay(true) {
         eprintln!("TCP_NODELAY for {peer}: {error}");
     }
-    let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(10), tls.accept(stream)).await
+    let Ok(Ok(mut stream)) =
+        tokio::time::timeout(Duration::from_secs(10), tls.accept(stream)).await
     else {
         return;
     };
@@ -285,21 +287,22 @@ async fn serve_tcp(
         })
         .map_response(normalize_headers)
         .service(app.into_service::<hyper::body::Incoming>());
-    let io = TokioIo::new(stream);
     let service = TowerToHyperService::new(service);
     let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = if h2 {
         h2_builder()
-            .serve_connection(io, service)
+            .serve_connection(TokioIo::new(stream), service)
             .await
             .map_err(Into::into)
     } else {
-        hyper::server::conn::http1::Builder::new()
-            .timer(TokioTimer::new())
-            .header_read_timeout(HEADER_READ_TIMEOUT)
-            .serve_connection(io, service)
-            .with_upgrades()
-            .await
-            .map_err(Into::into)
+        match Box::pin(http1::shortcut(&mut stream, &service)).await {
+            Ok(Some(deadline)) => http1::full_builder(deadline)
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
+                .await
+                .map_err(Into::into),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        }
     };
     if let Err(error) = result {
         eprintln!("HTTPS connection from {peer}: {error}");

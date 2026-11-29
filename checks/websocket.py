@@ -8,6 +8,7 @@ import os
 import socket
 import ssl
 import subprocess
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -15,6 +16,7 @@ from threading import Thread
 from routing import launch
 from upstreams import certificates
 from reload import LOOPBACK, JAPKA, free_port, listening, make_certificate, publish, reload, stop, wait_until
+from sendfile import read_exact_body, request
 
 KEY = "dGhlIHNhbXBsZSBub25jZQ=="
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -217,6 +219,11 @@ def exercise(work, old, new, compress):
         assert read_frame(reader) == (1, new.label + b":after reload")
 
         secure, secure_reader = connect(tls_port, stack, trust)
+        secure.sendall(request("GET", "/ready.txt"))
+        status, headers = read_head(secure_reader)
+        assert status == 200
+        read_exact_body(secure_reader, headers, b"ready")
+        time.sleep(0.02)
         send_upgrade(secure, "/api/socket?secure=1")
         assert read_head(secure_reader)[0] == 101
         assert read_frame(secure_reader) == (1, old.label)
@@ -243,6 +250,7 @@ def exercise(work, old, new, compress):
 def main():
     with TemporaryDirectory() as directory, ExitStack() as stack:
         work = Path(directory)
+        (work / "ready.txt").write_bytes(b"ready")
         make_certificate(work, "edge")
         certificates(work)
         upstream_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -4,10 +4,7 @@ use axum::extract::ConnectInfo;
 use http_kit::{Body, FileRegion, Request, Response};
 use http_kit_h1::{ServerConfig, ServerConnection, ServerOutcome, Upgraded};
 use http_kit_io::{BufResult, FromStd, Listener, Read, Split, Write, tokio::Tokio};
-use hyper_util::{
-    rt::{TokioExecutor, TokioIo},
-    service::TowerToHyperService,
-};
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use std::{io, net::SocketAddr, time::Duration};
 #[cfg(any(windows, target_os = "linux"))]
 mod file_writer;
@@ -142,9 +139,7 @@ async fn serve_socket(
             let mut socket = stream.into_inner();
             let (read, write) = socket.split();
             let io = tokio::io::join(pending.as_ref().chain(read), write);
-            let mut h2 = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
-            h2.max_concurrent_streams(256);
-            return h2
+            return crate::edge::h2_builder()
                 .serve_connection(TokioIo::new(io), TowerToHyperService::new(service))
                 .await
                 .map_err(io::Error::other);

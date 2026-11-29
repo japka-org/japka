@@ -18,11 +18,17 @@ use std::{collections::HashSet, io, path::Path, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use tokio_rustls::{TlsAcceptor, rustls};
-use tower::ServiceExt;
+use tower::{ServiceBuilder, ServiceExt};
 
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_H2_STREAMS: u32 = 256;
 const MAX_H3_HEADER_BYTES: u64 = 64 * 1024;
+
+pub(crate) fn h2_builder() -> hyper::server::conn::http2::Builder<TokioExecutor> {
+    let mut builder = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+    builder.max_concurrent_streams(MAX_H2_STREAMS);
+    builder
+}
 
 #[derive(Clone)]
 pub struct NegotiatedSni(pub Option<String>);
@@ -262,23 +268,27 @@ async fn serve_tcp(
     else {
         return;
     };
-    let sni = stream
-        .get_ref()
-        .1
-        .server_name()
-        .map(|name| name.to_ascii_lowercase());
+    let sni = NegotiatedSni(
+        stream
+            .get_ref()
+            .1
+            .server_name()
+            .map(|name| name.to_ascii_lowercase()),
+    );
     let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
-    let app = app
-        .layer(axum::Extension(ConnectInfo(peer)))
-        .layer(axum::Extension(NegotiatedSni(sni)))
-        .into_service::<hyper::body::Incoming>()
-        .map_response(normalize_headers);
+    let service = ServiceBuilder::new()
+        .map_request(move |mut req: Request<_>| {
+            let extensions = req.extensions_mut();
+            extensions.insert(ConnectInfo(peer));
+            extensions.insert(sni.clone());
+            req
+        })
+        .map_response(normalize_headers)
+        .service(app.into_service::<hyper::body::Incoming>());
     let io = TokioIo::new(stream);
-    let service = TowerToHyperService::new(app);
+    let service = TowerToHyperService::new(service);
     let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = if h2 {
-        let mut builder = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
-        builder.max_concurrent_streams(MAX_H2_STREAMS);
-        builder
+        h2_builder()
             .serve_connection(io, service)
             .await
             .map_err(Into::into)

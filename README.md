@@ -75,4 +75,4 @@ Japka 0.3.0 served 4 KiB HTTP/1.1 responses on native macOS with 64 concurrent u
 
 [Benchmark setup and raw measurements](https://japka.org/docs/performance/#native-macos-and-apple-containers)
 
-[Documentation](https://japka.org/docs/) · [MIT license](LICENSE)
+[Documentation](https://japka.org/docs/) · [Developer repository map](tools/README.md) · [MIT license](LICENSE)

@@ -14,6 +14,7 @@ from contextlib import ExitStack
 from http.client import HTTPConnection, HTTPResponse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
 
@@ -62,6 +63,8 @@ class EdgeOrigin(Origin):
             self.server.cancelled.set()
 
     def do_POST(self):
+        if self.path == "/upload/truncated":
+            return self.truncated_upload()
         assert self.path in ("/upload/echo", "/upload/cancel"), self.path
         body = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/upload/cancel":
@@ -70,6 +73,25 @@ class EdgeOrigin(Origin):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def truncated_upload(self):
+        self.close_connection = True
+        self.connection.settimeout(5)
+        chunked = self.headers.get("Transfer-Encoding") == "chunked"
+        if chunked:
+            assert int(self.rfile.readline(), 16) == 1
+        assert self.rfile.read(1) == b"x"
+        if chunked:
+            assert self.rfile.read(2) == b"\r\n"
+        closed = Event()
+        self.server.truncated_uploads.put(closed)
+        try:
+            if self.rfile.read(1) == b"":
+                closed.set()
+        except ConnectionResetError:
+            closed.set()
+        except TimeoutError:
+            pass
 
 
 def certificate(root, label, dns):
@@ -364,6 +386,23 @@ def check_tls_http1_reuse(port, trust, root, backend):
         assert 13 <= elapsed <= 20, f"TLS header timeout after {elapsed:.2f}s"
 
 
+def check_tls_truncated_upload(port, trust, backend, header, value, partial):
+    name = "site.test"
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+        with trust.wrap_socket(raw, server_hostname=name) as client:
+            assert client.selected_alpn_protocol() == "http/1.1"
+            client.sendall(request("POST", "/upload/truncated", {"Host": name, header: value}) + partial)
+            closed = backend.truncated_uploads.get(timeout=5)
+            assert not closed.is_set(), f"upstream closed before truncation of {header} upload"
+            # Send close_notify without waiting for the server's alert or closing TCP.
+            client.setblocking(False)
+            try:
+                client.unwrap()
+            except ssl.SSLWantReadError:
+                pass
+            assert closed.wait(3), f"upstream still open after TLS close_notify truncated {header} upload"
+
+
 def check(root, backend, refused, http3):
     plain, secure = free_port(), free_port()
     default = certificate(root, "default", "default.test")
@@ -430,6 +469,8 @@ def check(root, backend, refused, http3):
             if http3:
                 asyncio.run(check_h3(secure, "site.test", root / rotated["cert"]))
             check_tls_static(secure, trust)
+            check_tls_truncated_upload(secure, trust, backend, "Content-Length", "100", b"x")
+            check_tls_truncated_upload(secure, trust, backend, "Transfer-Encoding", "chunked", b"1\r\nx\r\n")
             check_tls_http1_reuse(secure, trust, root, backend)
         finally:
             stop(proc)
@@ -579,6 +620,7 @@ if __name__ == "__main__":
         (root / LARGE_PATH.lstrip("/")).write_bytes(LARGE)
         backend.label = "healthy"
         backend.release, backend.cancelled = Event(), Event()
+        backend.truncated_uploads = Queue()
         backend.h3_release = Event()
         Thread(target=backend.serve_forever, daemon=True).start()
         try:

@@ -579,7 +579,18 @@ impl Dispatch {
                         {
                             error_page(StatusCode::NOT_FOUND)
                         }
-                        Target::Proxy(pool) => proxy(pool, req).await,
+                        Target::Proxy(pool) => {
+                            let mut req = req;
+                            let activity =
+                                req.extensions_mut().remove::<Arc<plain::peer::Activity>>();
+                            if let Some(activity) = activity
+                                && !websocket::requests_upgrade(req.headers())
+                            {
+                                activity.respond(proxy(pool, req)).await
+                            } else {
+                                proxy(pool, req).await
+                            }
+                        }
                         Target::Static(site) => {
                             static_io::serve_static(
                                 site.root,

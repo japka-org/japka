@@ -27,12 +27,14 @@ is disabled. Filesystems that do not support sendfile use buffered reads.
 On Linux, eligible HTTPS HTTP/1.1 GETs larger than 64 KiB can also use
 `sendfile` when the connection uses kernel TLS (kTLS). Japka requires Linux
 6.13 or newer with working kTLS, `JAPKA_SENDFILE=1` (the Linux default), and
-`COMPRESS=0`. Both `JAPKA_SENDFILE=0` and `COMPRESS=1` select buffered
-delivery, including for identity encoding. HTTPS streams files through
-userspace TLS on non-Linux platforms and when kTLS is unavailable. HTTP/2, HTTP/3, byte
-ranges, and encoded paths also use buffered file delivery.
+`COMPRESS=0`. At startup Japka also checks that the kernel prefers a recognized
+accelerated AES-GCM driver. If it detects generic crypto or cannot identify the
+driver, HTTPS file delivery uses buffered userspace TLS. This check does not
+affect plaintext sendfile. Both `JAPKA_SENDFILE=0` and `COMPRESS=1` select
+buffered delivery, including for identity encoding. Non-Linux HTTPS, HTTP/2,
+HTTP/3, byte ranges, and encoded paths also use buffered file delivery.
 
-On a Linux host with working kTLS and `strace`, verify both TLS versions with
+On a Linux host with eligible kTLS and `strace`, verify both TLS versions with
 `cargo build --locked` followed by `python3 checks/https_sendfile.py`. [Syscall check](../checks/https_sendfile.py)
 Benchmark representative downloads on the target host. Kernel crypto
 performance depends on hardware acceleration and the active driver.

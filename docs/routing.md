@@ -40,6 +40,10 @@ flowchart TD
 
 Set an HTTPS URL in either upstream list. For example, `UPSTREAMS=https://orders.internal:8443` verifies the server certificate against the system trust store and the hostname in the URL. Set `JAPKA_UPSTREAM_CA` to a PEM bundle to use a private trust store instead. Set both `JAPKA_UPSTREAM_CERT` and `JAPKA_UPSTREAM_KEY` to present a client certificate chain and matching private key. These settings apply to every HTTPS upstream in the process. Use separate processes for backends requiring different client identities. Mount private keys as read-only secrets. When Japka rebuilds HTTPS pools during a [graceful reload](reload.md), it rereads upstream trust and client certificate files from their configured paths.
 
+## HTTP/1.1 client disconnects
+
+Japka watches for a reset while waiting for upstream headers or a streaming proxy response, including on plaintext listeners with direct file delivery. A clean read half-close lets accepted requests finish. The observer reads ahead at most 8 KiB. If pipelined input fills that buffer, a later reset may go undetected until the active response makes progress.
+
 ## Connection failover
 
 Set `"failover":true` on an individual route in `JAPKA_ROUTES` or the reload file. For example:

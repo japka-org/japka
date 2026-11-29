@@ -12,10 +12,11 @@ use std::{
 };
 use tokio::sync::{Mutex, Notify};
 
+pub(super) const PROBE_READ_SIZE: usize = 1024;
 const MAX_PREFETCH: usize = 8 * 1024;
 
 #[derive(Default)]
-pub(super) struct Activity {
+pub(crate) struct Activity {
     responding: AtomicBool,
     upload_failed: AtomicBool,
     changed: Notify,
@@ -54,28 +55,15 @@ impl Activity {
         }))
     }
 
-    pub(super) async fn respond(
+    pub(crate) async fn respond(
         self: &Arc<Self>,
-        watch: bool,
         response: impl Future<Output = axum::response::Response>,
     ) -> axum::response::Response {
-        use axum::body::{Body, HttpBody};
-        use http_body_util::BodyExt;
-        // The tunnel owns both halves after an upgrade.
-        let guard = watch.then(|| self.begin());
-        let response = response.await;
-        if let Some(guard) = guard
-            && !response.body().is_end_stream()
-        {
-            response.map(|body| {
-                Body::new(body.map_frame(move |frame| {
-                    let _hold = &guard;
-                    frame
-                }))
-            })
-        } else {
-            response
-        }
+        let guard = self.begin();
+        let mut response = response.await;
+        // The encoder owns response parts until the body and final flush are sent.
+        response.extensions_mut().insert(Arc::new(guard));
+        response
     }
 }
 
@@ -108,7 +96,10 @@ impl<R: Read> Reader<R> {
         }
     }
 
-    pub(super) async fn closed(&self) -> io::Result<()> {
+    pub(super) async fn closed(
+        &self,
+        prefetch: impl AsyncFn(&mut prefetched::Reader<R>, usize) -> io::Result<usize>,
+    ) -> io::Result<()> {
         let activity = &self.activity;
         let mut eof = false;
         loop {
@@ -129,7 +120,7 @@ impl<R: Read> Reader<R> {
             let n = tokio::select! {
                 biased;
                 _ = activity.changed.notified() => continue,
-                result = read.prefetch(remaining.min(1024)) => result?,
+                result = prefetch(&mut read, remaining.min(PROBE_READ_SIZE)) => result?,
             };
             // A clean EOF closes the read side only. The driver can still
             // answer accepted requests or confirm a truncated upload.

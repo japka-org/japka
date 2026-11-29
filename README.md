@@ -11,11 +11,14 @@ Japka is a web server, reverse proxy, and load balancer written in Rust. It can 
 - **Health checks and reloads.** Send traffic to healthy backends and update routes and certificates on Unix while existing requests finish.
 - **AI-assisted configuration.** Open the **AI agent** tab in the quickstart to copy a setup prompt. It asks your agent to validate the proposed setup and wait for approval before deployment. [Open the quickstart](https://japka.org/#quickstart)
 
-## What's new in 0.5.0
+## What's new in 0.4.2
 
-- HTTP Kit serves HTTP/1.1 and uses quiche for HTTP/3 with a single default certificate on Linux, macOS and Windows. HTTPS with named or managed certificates uses HTTP/2 and HTTP/1.1. [HTTPS guide](docs/edge.md)
-- The pooled HTTP(S) client handles all HTTP upstreams. [Routing and load balancing](docs/routing.md)
-- HTTP/1.1 uses the same request size and body-read limits for buffered responses, direct file delivery, and TLS. [HTTP/1.1 request limits](docs/static-io.md#http11-request-limits)
+This release changes four operator-facing behaviors.
+
+- Japka ignores `RILL_*` environment variables. Use the canonical names from `japka config list --json`. [Configuration review](docs/config-review.md)
+- The fixed upstream pool and `JAPKA_FIXED_UPSTREAM` are retired. Existing upstream routes use the general pooled HTTP(S) client. [Routing and load balancing](docs/routing.md)
+- HTTP/3 uses quiche with one default certificate on Linux, macOS and Windows. Named or managed certificates use HTTPS over HTTP/2 and HTTP/1.1, with no `Alt-Svc` header on fallback responses. [HTTPS guide](docs/edge.md)
+- Buffered, direct-file, and TLS HTTP/1.1 paths share a 64 KiB request-head limit and a 30-second deadline per body socket read. TLS retains separate 15-second head and idle keep-alive deadlines. [HTTP/1.1 request limits](docs/static-io.md#http11-request-limits)
 
 ## Install with Cargo
 

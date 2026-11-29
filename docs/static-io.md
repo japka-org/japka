@@ -61,7 +61,7 @@ place.
 
 HTTP/1.1 request heads are limited to 64 KiB and 100 header fields. Each request-body socket read has a 30-second deadline. An upload can take longer while it continues to deliver data.
 
-Plaintext allows up to 60 seconds idle between requests and 30 seconds to read a request head. HTTPS uses 15 seconds for each phase. On a reused connection, the head deadline starts when the first byte of the new request arrives.
+Plaintext allows up to 60 seconds idle between requests and 30 seconds to read a request head after protocol detection. On a new plaintext connection, Japka allows up to 30 seconds to distinguish HTTP/1.1 from the HTTP/2 preface. HTTPS uses 15 seconds each for idle keep-alive and header reads. On a reused connection, the head deadline starts when the first byte of the new request arrives.
 
 ## Windows TransmitFile
 

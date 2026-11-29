@@ -1,5 +1,7 @@
 """Exercise public HTTP/1 and h2c, including proxy cancellation with and without sendfile."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from gzip import decompress
 from http.client import HTTPConnection, HTTPResponse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,7 +12,7 @@ import socket
 from struct import pack
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-from time import sleep
+from time import monotonic, sleep
 
 from routing import JAPKA, launch
 from security import clean_env
@@ -18,6 +20,7 @@ from sendfile import read_exact_body, read_head
 
 
 FILE = b"buffered listener\n" * 32768
+UPLOAD = b"abcde"
 
 
 class Origin(BaseHTTPRequestHandler):
@@ -52,7 +55,21 @@ class Origin(BaseHTTPRequestHandler):
         except TimeoutError:
             pass
 
-    do_GET = do_POST = stall
+    do_GET = stall
+
+    def do_POST(self):
+        if self.path != "/api/timed-upload":
+            return self.stall()
+        self.connection.settimeout(45)
+        size = int(self.headers["Content-Length"])
+        data = self.rfile.read(size)
+        if len(data) != size:
+            self.close_connection = True
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def log_message(self, *args):
         pass
@@ -152,6 +169,68 @@ def check_head_limit(port):
         client.close()
 
 
+def check_upload_timeout(port, *, progressing):
+    head = (b"POST /api/timed-upload HTTP/1.1\r\nHost: localhost\r\n"
+            b"Content-Length: 5\r\nExpect: 100-continue\r\n\r\n")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client, client.makefile("rb") as reader:
+        client.sendall(head)
+        read_head(reader, status=100)
+        started = monotonic()
+        client.sendall(UPLOAD[:1])
+        if not progressing:
+            # Leave both halves open so the body timer, rather than EOF, ends the upload.
+            client.settimeout(40)
+            read_head(reader, status=502)
+            elapsed = monotonic() - started
+            assert 25 <= elapsed <= 40, f"stalled upload ended after {elapsed:.2f}s"
+            client.settimeout(5)
+            assert reader.read(), "missing error response body"
+            return
+
+        for offset in range(1, len(UPLOAD) - 1):
+            sleep(8.5)
+            client.sendall(UPLOAD[offset:offset + 1])
+        sleep(8.5)
+        assert monotonic() - started > 30
+        # Pipeline a new request immediately after the final upload byte.
+        client.sendall(UPLOAD[-1:] + b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        read_exact_body(reader, read_head(reader), UPLOAD)
+        read_exact_body(reader, read_head(reader), b"ready")
+        assert reader.read(1) == b""
+
+
+def check_head_timeout_after_idle(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client, client.makefile("rb") as reader:
+        client.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        read_exact_body(reader, read_head(reader), b"ready")
+        sleep(8)
+        started = monotonic()
+        client.sendall(b"GET / HTTP/1.1\r\n")
+        sleep(12)
+        client.sendall(b"Host: localhost\r\n")
+        client.settimeout(40 - (monotonic() - started))
+        read_head(reader, status=408)
+        elapsed = monotonic() - started
+        assert 25 <= elapsed <= 40, f"partial head after idle ended after {elapsed:.2f}s"
+
+
+def check_timeouts(env):
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=6) as executor:
+        results = []
+        for sendfile in ("0", "1"):
+            port = stack.enter_context(launch([JAPKA], dict(env, JAPKA_SENDFILE=sendfile, COMPRESS="0")))
+            results.extend([
+                (sendfile, "stalled upload", executor.submit(check_upload_timeout, port, progressing=False)),
+                (sendfile, "progressing upload", executor.submit(check_upload_timeout, port, progressing=True)),
+                (sendfile, "partial head after idle", executor.submit(check_head_timeout_after_idle, port)),
+            ])
+        for sendfile, case, result in results:
+            try:
+                result.result()
+            except Exception as error:
+                raise AssertionError(f"{case} failed with JAPKA_SENDFILE={sendfile}") from error
+
+
 def h2_frame(kind, flags, stream, payload):
     return (len(payload).to_bytes(3, "big") + bytes((kind, flags))
             + stream.to_bytes(4, "big") + payload)
@@ -217,10 +296,12 @@ def main():
                     check_half_close(port, origin, method, pipeline=True)
                 check_cancellation(port, origin, "GET", "body", upgrade=True)
                 check_cancellation(port, origin, "POST", "upload", reset=False)
+            check_timeouts(env)
         finally:
             origin.shutdown()
             worker.join()
     print("Buffered files, gzip, peer policy, H1 limits, h2c and proxy disconnects with and without sendfile passed.")
+    print("Plaintext upload idle deadlines, upload progress with pipelining, and post-idle head deadlines passed in both modes.")
 
 
 if __name__ == "__main__":

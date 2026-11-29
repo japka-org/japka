@@ -215,8 +215,8 @@ def tls(root):
     identity = dict(JAPKA_UPSTREAM_CERT=str(root / "client.pem"), JAPKA_UPSTREAM_KEY=str(root / "client.key"))
     missing = str(root / "nonexistent.pem")
     for settings, message in (
-        (dict(ca, **identity), None),
         (dict(JAPKA_UPSTREAM_CA=missing), "JAPKA_UPSTREAM_CA"),
+        (identity, None),
         (dict(identity, JAPKA_UPSTREAM_CERT=missing), "JAPKA_UPSTREAM_CERT"),
         (dict(identity, JAPKA_UPSTREAM_KEY=missing), "JAPKA_UPSTREAM_KEY"),
         (dict(JAPKA_UPSTREAM_CERT=identity["JAPKA_UPSTREAM_CERT"], RILL_UPSTREAM_KEY=identity["JAPKA_UPSTREAM_KEY"]),
@@ -226,7 +226,7 @@ def tls(root):
         (dict(identity, JAPKA_UPSTREAM_KEY=str(root / "server.key")), "JAPKA_UPSTREAM_CERT/KEY"),
     ):
         # Check startup credential validation without an HTTPS route.
-        env = clean_env(DOCUMENT_ROOT=str(root), **settings)
+        env = clean_env(DOCUMENT_ROOT=str(root), **{**ca, **settings})
         result = subprocess.run([JAPKA, "config", "test"], env=env, capture_output=True, text=True, timeout=10)
         assert result.returncode == (0 if message is None else 1), (result.stdout, result.stderr)
         if message is not None:

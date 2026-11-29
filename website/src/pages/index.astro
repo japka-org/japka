@@ -228,6 +228,14 @@ const guides = [
               Serve a page on your machine and check the response. Choose Cargo
               for a native install or Docker for the bundled sample site.
             </p>
+            <aside aria-label="Warning" class="mt-4 border-l-4 border-amber-700 pl-4">
+              <strong class="text-amber-800">Warning</strong>
+              <p>
+                Japka is in early development and may contain bugs or security
+                vulnerabilities. Test your configuration in a staging environment
+                before routing production traffic through it.
+              </p>
+            </aside>
             <a class={sectionLink} href={docs + "deployment/#kubernetes"}>
               <Box size={16} /> Deploy to Kubernetes
             </a>

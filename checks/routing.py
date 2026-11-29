@@ -50,11 +50,11 @@ def stop(proc):
         proc.wait()
 
 @contextmanager
-def launch(command, env):
+def launch(command, env, *, stderr=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    proc = subprocess.Popen(command, env=dict(env, PORT=str(port), LISTEN=f"127.0.0.1:{port}"))
+    proc = subprocess.Popen(command, env=dict(env, PORT=str(port), LISTEN=f"127.0.0.1:{port}"), stderr=stderr)
     try:
         for _ in range(200):
             try:

@@ -37,3 +37,5 @@ For example, a failed backend connection can produce this record:
 ```
 
 `unix_ms` is the time the handler returned the response headers. `client_ip` is the canonicalized connected peer IP, and `host` is the request hostname without its port. `upstream` identifies the authority used for a backend attempt. Static responses, proxy cache hits, and policy rejections have a null upstream. The path excludes the query string. Header latency excludes subsequent response-body transfer and WebSocket tunnel lifetime. Records are queued to a dedicated background stderr writer so a slow log consumer does not block request workers.
+
+When a TLS failure reported by Rustls on the final upstream attempt causes Japka to return 502, the record adds an `upstream_tls_error` string. It reports a reason such as `certificate issuer is not trusted` or `certificate does not match the upstream hostname`. The client receives the standard 502 page.

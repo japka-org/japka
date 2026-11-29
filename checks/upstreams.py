@@ -78,9 +78,9 @@ def eventually(check):
         time.sleep(.05)
 
 
-def start(root, peers, **settings):
+def start(root, peers, *, stderr=None, **settings):
     env = {k: v for k, v in os.environ.items() if k not in {"CACHE_TTL", "CACHE_COALESCE", "UPSTREAMS", "JAPKA_ROUTES"} and not k.startswith(("JAPKA_UPSTREAM_", "JAPKA_HEALTH_"))}
-    return launch([JAPKA], dict(env, DOCUMENT_ROOT=str(root), UPSTREAMS=peers, **settings))
+    return launch([JAPKA], dict(env, DOCUMENT_ROOT=str(root), UPSTREAMS=peers, **settings), stderr=stderr)
 
 
 class KeepAliveOrigin(BaseHTTPRequestHandler):
@@ -206,6 +206,20 @@ def certificates(root):
                "-days", "1", "-extfile", "ext", "-out", name + ".pem")
 
 
+def logged_request(root, peer, **settings):
+    with tempfile.TemporaryFile(mode="w+") as stderr:
+        with start(root, peer, stderr=stderr, JAPKA_ACCESS_LOG="1", **settings) as port:
+            status, _, body = request(port, "/api/test?query=example", headers={"Host": "app.example"})
+        stderr.seek(0)
+        logs = [json.loads(line) for line in stderr if line.startswith('{"')]
+    assert len(logs) == 1, logs
+    entry = logs[0]
+    assert entry["event"] == "access" and entry["status"] == status, entry
+    assert entry["host"] == "app.example" and entry["path"] == "/api/test", entry
+    assert entry["upstream"] == peer.removeprefix("https://"), entry
+    return status, body, entry
+
+
 def tls(root):
     certificates(root)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -234,19 +248,27 @@ def tls(root):
             assert message in error["message"], error
     with origin("encrypted", tls=ctx) as o:
         peer = f"https://localhost:{o.server_port}"
-        with start(root, peer, **ca) as port:
-            assert request(port, "/api/test")[2] == b"encrypted"
-        with start(root, peer.replace("localhost", "127.0.0.1"), **ca) as port:
-            assert request(port, "/api/test")[0] == 502
-        with start(root, peer) as port:
-            assert request(port, "/api/test")[0] == 502
+        status, body, entry = logged_request(root, peer, **ca)
+        assert (status, body) == (200, b"encrypted") and "upstream_tls_error" not in entry, entry
+        for target, settings, expected in (
+            (peer.replace("localhost", "127.0.0.1"), ca,
+             "certificate does not match the upstream hostname"),
+            (peer, {}, "certificate issuer is not trusted"),
+        ):
+            status, body, entry = logged_request(root, target, **settings)
+            assert entry["upstream_tls_error"] == expected, entry
+            assert status == 502 and b"502 Bad Gateway" in body and expected.encode() not in body, body
         ctx.verify_mode = ssl.CERT_REQUIRED
         with start(root, peer, **ca) as port:
             assert request(port, "/api/test")[0] == 502
         with start(root, peer, **ca, **identity, JAPKA_HEALTH_PATH="/ready", JAPKA_HEALTH_INTERVAL_SECS="1") as port:
             eventually(lambda: o.calls["/ready"] > 0)
             assert request(port, "/api/test")[2] == b"encrypted"
-    print("HTTPS, CA and hostname validation, and required mTLS identity passed", flush=True)
+    with socket.socket() as refused:
+        refused.bind(("127.0.0.1", 0))
+        status, _, entry = logged_request(root, f"https://127.0.0.1:{refused.getsockname()[1]}", **ca)
+        assert status == 502 and "upstream_tls_error" not in entry, entry
+    print("HTTPS, CA and hostname validation, upstream TLS diagnostics and required mTLS identity passed", flush=True)
 
 
 def cache(root):

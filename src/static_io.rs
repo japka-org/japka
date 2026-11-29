@@ -383,7 +383,7 @@ fn read_file(job: &FileJob) -> io::Result<FileResponse> {
     let modified = seconds.map(|s| UNIX_EPOCH + Duration::from_secs(s));
     let etag = seconds.map(|s| static_etag(s, len));
     let last_modified =
-        modified.map(|date| header::HeaderValue::from_str(&httpdate::fmt_http_date(date)).unwrap());
+        modified.map(|date| header::HeaderValue::try_from(httpdate::fmt_http_date(date)).unwrap());
     if let Some(status) = static_precondition(&job.conditions, modified, etag.as_ref()) {
         return Ok(FileResponse::Separate(static_condition_response(
             status,

@@ -173,7 +173,7 @@ async fn serve_dir(mut files: ServeDir, mut req: Request) -> Response {
 
 pub(crate) async fn serve_static(
     root: Arc<PathBuf>,
-    files: ServeDir,
+    files: Arc<ServeDir>,
     stream_chunk: usize,
     cache: Option<Arc<super::AssetCache>>,
     mut req: Request,
@@ -207,7 +207,7 @@ pub(crate) async fn serve_static(
 
     // ServeDir retains file metadata on 206 and 416, so preconditions can
     // take precedence over the range result from the same file lookup.
-    let mut res = serve_dir(files, req).await;
+    let mut res = serve_dir((*files).clone(), req).await;
     match res.status() {
         StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => return error_page(res.status()),
         StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => {}

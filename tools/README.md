@@ -1,5 +1,7 @@
 # Japka repository map
 
+For changes to Japka, use the [Rust development skill](../.agents/skills/rust-feature-development/SKILL.md) to trace and review the implementation and the [feature acceptance skill](../.agents/skills/japka-feature/SKILL.md) to check what clients and operators observe.
+
 From the checkout root, run the following command with Python 3 and the [Gortex CLI](https://github.com/zzet/gortex/releases) on your path. This workflow was tested with Gortex 0.64.11.
 
 ```sh

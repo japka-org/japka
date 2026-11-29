@@ -53,7 +53,13 @@ class Backend(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    do_POST = do_HEAD = do_GET
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        if self.path == "/api/read-only":
+            self.send_error(403)
+        else:
+            self.do_GET()
 
     def log_message(self, *args):
         pass
@@ -92,6 +98,13 @@ def cache_checks(root, backend):
         assert request(port, path, method="HEAD")[0] == 200
         assert request(port, path, method="POST")[0] == 200
         assert request(port, path)[2] != first
+
+        path = "/api/read-only"
+        original = request(port, path)[2]
+        assert request(port, path, method="POST")[0] == 403
+        status, headers, cached = request(port, path)
+        assert status == 200 and "age" in headers and cached == original
+        assert backend.RequestHandlerClass.calls[path] == 1
 
         for name in ("private", "no-cache", "cookie", "vary", "stale", "oversized"):
             path = f"/api/{name}"

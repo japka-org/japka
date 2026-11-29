@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 ROOT = Path(__file__).resolve().parents[1]
-JAPKA = str(Path(os.getenv("JAPKA", os.getenv("RILL", ROOT / "target/debug/japka"))).resolve())
+JAPKA = str(Path(os.getenv("JAPKA", ROOT / "target/debug/japka")).resolve())
 
 class Origin(BaseHTTPRequestHandler):
     def do_GET(self):

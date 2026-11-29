@@ -199,7 +199,7 @@
           "default": false
         },
         "host": {
-          "description": "Exact host, case insensitive. Omit to match any host.",
+          "description": "Case-insensitive exact hostname or leading wildcard such as *.example.test. Omit to match any host.",
           "type": [
             "string",
             "null"

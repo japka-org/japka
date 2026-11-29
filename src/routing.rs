@@ -6,7 +6,9 @@ use serde::Deserialize;
 #[schemars(rename = "Route")]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
-    /// Exact host, case insensitive. Omit to match any host.
+    #[schemars(
+        description = "Case-insensitive exact hostname or leading wildcard such as *.example.test. Omit to match any host."
+    )]
     #[serde(default)]
     pub(crate) host: Option<String>,
     /// Path prefix including its leading and trailing slash.

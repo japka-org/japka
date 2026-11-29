@@ -18,11 +18,11 @@ http-kit-h1 = { version = "=0.6.2", features = ["fs"] }
 http-kit-io = { version = "=0.6.2", features = ["tokio"] }
 http-kit-tls = { version = "=0.4.2", features = ["kernel"] }
 axum = { version = "0.8", default-features = false }
-base64 = "0.22"
+base64 = "0.23"
 ring = "0.17"
 httpdate = "1.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync", "fs", "signal"] }
-tower-http = { version = "0.6", features = ["fs", "compression-gzip"] }
+tower-http = { version = "0.7", features = ["fs", "compression-gzip"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "service"] }
 tower = { version = "0.5", features = ["util"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
@@ -32,7 +32,7 @@ bytes = "1"
 http-body-util = "0.1"
 async-stream = "0.3"
 ipnet = "2"
-hyper = { version = "=1.13.0", features = ["http2", "server"] }
+hyper = { version = "1.13.0", features = ["client", "http1", "http2", "server"] }
 mime_guess = "2"
 tokio-util = { version = "0.7", features = ["compat", "io"] }
 serde = { version = "1", features = ["derive"] }

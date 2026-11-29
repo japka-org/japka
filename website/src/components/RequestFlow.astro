@@ -1,9 +1,9 @@
 ---
 import source from "../../public/generated/routing-1.svg?raw";
-import { Label } from "./ui/label";
 import { Network } from "lucide-react";
 import { base } from "../../scripts/project.mjs";
 const svg = source.replace(/<style>[\s\S]*?<\/style>/, "");
+const labelClass = "flex items-center gap-2 text-sm leading-none font-medium select-none";
 ---
 
 <figure class="schematic">
@@ -19,14 +19,14 @@ const svg = source.replace(/<style>[\s\S]*?<\/style>/, "");
   <fieldset class="trace">
     <legend class="sr-only">Highlight an example request</legend>
     <span aria-hidden="true">Trace a request</span>
-    <Label>
+    <label class={labelClass}>
       <input type="radio" name="trace" value="static" checked />
       <code>GET /</code>
-    </Label>
-    <Label>
+    </label>
+    <label class={labelClass}>
       <input type="radio" name="trace" value="api" />
       <code>GET /api/items</code>
-    </Label>
+    </label>
   </fieldset>
   <span class="sr-only" role="status" aria-live="polite"
     >GET / serves a file from disk.</span

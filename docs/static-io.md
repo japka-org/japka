@@ -6,6 +6,8 @@ Set `DOCUMENT_ROOT` to an existing directory. The native binary defaults to
 (via `sendfile`) and Windows (via `TransmitFile`), and `0` on macOS (buffered
 reads). The immutable asset cache below is Linux-specific.
 
+The HTTPS kTLS path described below is available in repository builds. Published Japka 0.3.2 uses buffered file delivery over HTTPS. [Build from source](deployment.md#build-from-source)
+
 Static serving verifies that resolved paths remain inside the configured root
 directory (symlinks escaping the site root and special files such as FIFOs
 return 404). Dotfiles (such as `.env` or `.git`) inside the root are not
@@ -15,7 +17,8 @@ artifacts rather than a source repository or secrets directory.
 ## Linux sendfile
 
 Ordinary plaintext HTTP/1 GETs larger than 64 KiB use the open file descriptor
-to transfer directly to the socket when compression is disabled. HEAD and
+to transfer directly to the socket when direct file delivery is enabled and
+compression is disabled. HEAD and
 matching validators skip reads of the body. Small files through 64 KiB use
 batched buffered reads and can share the response within a request group.
 
@@ -27,12 +30,12 @@ On Linux, eligible HTTPS HTTP/1.1 GETs larger than 64 KiB can also use
 `sendfile` when the connection uses kernel TLS (kTLS). Japka requires Linux
 6.13 or newer with working kTLS, `JAPKA_SENDFILE=1` (the Linux default), and
 `COMPRESS=0`. Both `JAPKA_SENDFILE=0` and `COMPRESS=1` select buffered
-delivery, including for identity encoding. When kTLS is unavailable and
-on macOS, HTTPS streams files through userspace TLS. HTTP/2, HTTP/3, byte
+delivery, including for identity encoding. HTTPS streams files through
+userspace TLS on non-Linux platforms and when kTLS is unavailable. HTTP/2, HTTP/3, byte
 ranges, and encoded paths also use buffered file delivery.
 
 On a Linux host with working kTLS and `strace`, verify both TLS versions with
-`cargo build --locked` followed by `python3 checks/https_sendfile.py`.
+`cargo build --locked` followed by `python3 checks/https_sendfile.py`. [Syscall check](../checks/https_sendfile.py)
 Benchmark representative downloads on the target host. Kernel crypto
 performance depends on hardware acceleration and the active driver.
 Use `JAPKA_SENDFILE=0` if kTLS is slower for your workload.
@@ -53,6 +56,10 @@ that has already opened the file continues to read the original inode.
 Truncating an actively transferring file can close that connection before the
 response completes. Publish replacements by renaming a complete file into
 place.
+
+## Plaintext HTTP/1 request limits
+
+Repository builds allow 60 seconds between requests and 30 seconds to read a request head after input arrives. The direct-file and static-only listeners cap the head at 64 KiB and allow 30 seconds per request-body read. The buffered public listener caps the head at 408 KiB and has no per-read deadline for the request body.
 
 ## Windows TransmitFile
 

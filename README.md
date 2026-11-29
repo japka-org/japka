@@ -14,7 +14,7 @@ Japka is a web server, reverse proxy, and load balancer written in Rust. It can 
 ## Install with Cargo
 
 ```sh
-cargo install japka
+cargo install --locked japka
 ```
 
 From the directory containing your **public website files**, start Japka and open <http://127.0.0.1:8080/>.

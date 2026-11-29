@@ -9,7 +9,7 @@ const methods = [
     name: "Cargo",
     prerequisite: "With a stable Rust toolchain and a POSIX shell",
     commands: [
-      "cargo install japka",
+      "cargo install --locked japka",
       'export DOCUMENT_ROOT="$(mktemp -d)"',
       'echo "Hello from Japka" > "$DOCUMENT_ROOT/index.html"',
       "japka config test && japka",

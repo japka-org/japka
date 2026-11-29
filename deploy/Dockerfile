@@ -14,7 +14,7 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build --chmod=0555 /build/target/release/japka /usr/local/bin/japka
 COPY --chown=10001:10001 public ./public
 COPY LICENSE /usr/share/doc/japka/LICENSE
-COPY notices/HYPER-LICENSE /usr/share/doc/japka/notices/HYPER-LICENSE
+COPY notices/ /usr/share/doc/japka/notices/
 ENV DOCUMENT_ROOT=/app/public LISTEN=0.0.0.0:8080
 EXPOSE 8080/tcp
 USER 10001:10001

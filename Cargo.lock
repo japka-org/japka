@@ -625,6 +625,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "http-kit-tls"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9425d30be02ad027cc4e0c15d0abbc0d6395d931ed980130782f88a467adc44e"
+dependencies = [
+ "futures-lite",
+ "http-kit-io",
+ "ktls-sys",
+ "libc",
+ "rustls",
+ "thiserror",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "http-range-header"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -744,6 +760,7 @@ dependencies = [
  "http-kit",
  "http-kit-h1",
  "http-kit-io",
+ "http-kit-tls",
  "httpdate",
  "hyper",
  "hyper-rustls",
@@ -777,6 +794,12 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "ktls-sys"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ed84c81d133bc00e291085cff51c15cb07d3cede0aade1f2d82dd33df82d7e7"
 
 [[package]]
 name = "libc"
@@ -1354,6 +1377,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",

@@ -719,7 +719,9 @@ async fn run(
     }
     if let Some(address) = tls_address {
         let secure = app.router.clone();
-        jobs.spawn(async move { edge::serve(&address, secure, live).await });
+        jobs.spawn_local(async move {
+            edge::serve(&address, secure, live, enable_sendfile && !compression).await
+        });
     }
     if let Some(addr) = static_addr {
         let static_listener = TcpListener::bind(&addr).await.map_err(|e| {

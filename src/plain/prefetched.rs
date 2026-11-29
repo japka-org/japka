@@ -1,5 +1,5 @@
 //! Replay bytes read ahead before handing a connection to the streaming driver.
-use bytes::{Buf, Bytes};
+use bytes::{Buf, Bytes, BytesMut};
 use http_kit_io::{BufResult, IoBufMut, Read, ReadOwned, Received, SpliceRead};
 use std::io;
 
@@ -11,6 +11,29 @@ pub(super) struct Reader<R> {
 impl<R> Reader<R> {
     pub(super) fn new(pending: Bytes, reader: R) -> Self {
         Self { pending, reader }
+    }
+
+    pub(super) fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+impl<R: Read> Reader<R> {
+    pub(super) async fn prefetch(&mut self, capacity: usize) -> io::Result<usize> {
+        let BufResult(result, bytes) = self.reader.read(Vec::with_capacity(capacity)).await;
+        let n = result?;
+        if n != 0 {
+            self.pending = if self.pending.is_empty() {
+                Bytes::from(bytes)
+            } else {
+                let mut pending = std::mem::take(&mut self.pending)
+                    .try_into_mut()
+                    .unwrap_or_else(|bytes| BytesMut::from(bytes.as_ref()));
+                pending.extend_from_slice(&bytes);
+                pending.freeze()
+            };
+        }
+        Ok(n)
     }
 }
 

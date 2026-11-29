@@ -224,9 +224,17 @@ def exercise(work, old, new, compress):
         assert status == 200
         read_exact_body(secure_reader, headers, b"ready")
         time.sleep(0.02)
-        send_upgrade(secure, "/api/socket?secure=1")
-        assert read_head(secure_reader)[0] == 101
+        send_upgrade(secure, "/api/socket?secure=1", early=frame(b"early TLS frame", masked=True))
+        status, headers = read_head(secure_reader)
+        assert status == 101, (status, headers)
+        assert headers[b"connection"] == b"upgrade"
+        assert headers[b"upgrade"] == b"websocket"
+        assert headers[b"sec-websocket-accept"] == ACCEPT.encode()
+        assert headers[b"sec-websocket-protocol"] == b"echo"
+        for name in (b"x-response-hop", b"content-encoding", b"content-length", b"transfer-encoding"):
+            assert name not in headers, headers
         assert read_frame(secure_reader) == (1, old.label)
+        assert read_frame(secure_reader) == (1, old.label + b":early TLS frame")
         secure.sendall(frame(b"encrypted downstream", masked=True))
         assert read_frame(secure_reader) == (1, old.label + b":encrypted downstream")
 
@@ -235,16 +243,17 @@ def exercise(work, old, new, compress):
             assert read_frame(stream) == (8, b"")
             assert not stream.read(1)
 
-        for path, expected in [("/api/reject", 403), ("/api/bad-accept", 502),
-                               ("/api/bad-protocol", 502), ("/api/bad-key", 400)]:
-            with ExitStack() as failure:
-                client, stream = connect(http_port, failure)
-                send_upgrade(client, path, key="invalid" if expected == 400 else KEY)
-                status, headers = read_head(stream)
-                assert status == expected, (path, status, headers)
-                assert b"upgrade" not in headers
-                if expected == 403:
-                    assert stream.read(int(headers[b"content-length"])) == b"origin rejected upgrade"
+        for port, context in ((http_port, None), (tls_port, trust)):
+            for path, expected in [("/api/reject", 403), ("/api/bad-accept", 502),
+                                   ("/api/bad-protocol", 502), ("/api/bad-key", 400)]:
+                with ExitStack() as failure:
+                    client, stream = connect(port, failure, context)
+                    send_upgrade(client, path, key="invalid" if expected == 400 else KEY)
+                    status, headers = read_head(stream)
+                    assert status == expected, (path, status, headers)
+                    assert b"upgrade" not in headers
+                    if expected == 403:
+                        assert stream.read(int(headers[b"content-length"])) == b"origin rejected upgrade"
 
 
 def main():

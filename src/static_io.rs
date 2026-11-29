@@ -226,7 +226,13 @@ fn ordinary_file(
         .get::<crate::plain::Transport>()
         .is_some_and(|r| r.regions);
     #[cfg(target_os = "linux")]
-    let cache = if let Some(cache) = cache.filter(|_| regions) {
+    let cache = if let Some(cache) = cache.filter(|_| {
+        regions
+            && req
+                .extensions()
+                .get::<crate::policy::SecureTransport>()
+                .is_none()
+    }) {
         if AssetCache::eligible(uri_path) {
             if let Some(asset) = cache.get(path.as_os_str()) {
                 let _ = reply.send(Ok(OrdinaryOutcome::Response(

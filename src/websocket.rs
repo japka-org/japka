@@ -44,8 +44,11 @@ pub enum Downstream {
     Kit,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct KitUpgrade;
+
 pub fn downstream(req: &mut axum::extract::Request) -> Option<Downstream> {
-    if req.extensions().get::<crate::plain::Transport>().is_some() {
+    if req.extensions().get::<KitUpgrade>().is_some() {
         Some(Downstream::Kit)
     } else {
         req.extensions_mut()

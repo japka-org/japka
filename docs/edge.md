@@ -8,6 +8,8 @@ On Linux, macOS and Windows, HTTP Kit with quiche serves HTTP/3 over UDP on the 
 
 HTTP/3 caps header sections at 64 KiB and uses the same router as the TCP transports. Access rules and logging use the live QUIC peer address. The listener advertises that clients should reconnect after an intentional network change.
 
+Closing the QUIC connection cancels in-flight proxied requests. With HTTP Kit 0.6.2, resetting just one HTTP/3 stream can leave a stalled upstream response open while the QUIC connection stays active.
+
 Eligible HTTP/1.1 downloads can use sendfile on Linux with kTLS. HTTP/2,
 HTTP/3, and HTTPS connections without kTLS use buffered file delivery.
 

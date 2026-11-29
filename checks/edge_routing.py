@@ -27,6 +27,7 @@ REUSE_PAUSE = 0.02
 LARGE_PATH = "/large.txt"
 RELOAD_ROUTE = "/h3-reload/check"
 ALT_SVC_ROUTE = "/api/edge-alt-svc"
+IP_POLICY_ROUTE = "/api/edge-ip-policy"
 HAS_QUICHE = sys.platform in ("darwin", "linux", "win32")
 QUICHE_H3 = b"Japka HTTP/3 backend: quiche"
 QUICHE_DRAIN = b"draining quiche"
@@ -39,6 +40,8 @@ class EdgeOrigin(Origin):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
+        if self.path == IP_POLICY_ROUTE:
+            self.server.h3_policy_requests.put(self.path)
         if self.path == ALT_SVC_ROUTE:
             self.send_response(200)
             self.send_header("Alt-Svc", 'h3=":12345", h2=":23456"')
@@ -53,15 +56,17 @@ class EdgeOrigin(Origin):
             from edge import send_stream
 
             return send_stream(self.connection, self.server.h3_release)
+        if self.path == "/api/drain":
+            return self.incomplete_response(timeout=None)
         if self.path != "/api/cancel":
             return super().do_GET()
         self.incomplete_response()
 
-    def incomplete_response(self):
+    def incomplete_response(self, timeout=5):
         # Leave the body incomplete so an upstream close proves cancellation.
         self.connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfirst")
         self.close_connection = True
-        self.connection.settimeout(5)
+        self.connection.settimeout(timeout)
         try:
             closed = self.connection.recv(1) == b""
         except ConnectionResetError:
@@ -230,6 +235,53 @@ async def check_h3_disconnect(port, cert, backend):
         assert await asyncio.to_thread(backend.cancelled.wait, 3), "QUIC disconnect did not cancel the upstream body"
 
 
+async def check_h3_bounded_drain(port, cert, backend, reload_certificate, get):
+    from edge import verified_h3
+
+    class Drained(Exception):
+        pass
+
+    backend.cancelled.clear()
+    async with asyncio.timeout(25):
+        async with verified_h3(port, cert, "default.test") as client:
+            async def while_stalled(data):
+                assert data == b"first", data
+                await asyncio.to_thread(reload_certificate)
+                await asyncio.to_thread(check_h2_alt_svc, get)
+                assert not backend.cancelled.is_set(), "old origin closed before the H2 check during drain"
+                # Keep the QUIC client open until Japka closes the old origin.
+                assert await asyncio.to_thread(backend.cancelled.wait, 12), "quiche drain left the old origin open"
+                raise Drained
+
+            try:
+                await client.request(port, "/api/drain", on_data=while_stalled)
+            except Drained:
+                pass
+            else:
+                raise AssertionError("stalled HTTP/3 response unexpectedly completed")
+
+
+async def h3_ip_policy_response(port, cert):
+    from edge import verified_h3
+
+    async with asyncio.timeout(15):
+        async with verified_h3(port, cert, "default.test") as client:
+            headers, body, _ = await client.request(port, IP_POLICY_ROUTE)
+            return headers[b":status"], body
+
+
+def check_h3_ip_denied(port, cert, backend, env, log):
+    with log.open("w") as stderr:
+        proc = subprocess.Popen([JAPKA], env=dict(env, DENY_IPS="127.0.0.1"), stderr=stderr)
+        try:
+            wait_for_h3_backend(proc, log, QUICHE_H3)
+            status, _ = asyncio.run(h3_ip_policy_response(port, cert))
+            assert status == b"403", status
+        finally:
+            stop(proc)
+    assert backend.h3_policy_requests.empty(), "denied HTTP/3 request reached the origin"
+
+
 def check_default_h3(root, backend, *, file_config=False, smoke=False):
     plain, secure = free_port(), free_port()
     source = "file" if file_config else "env"
@@ -241,6 +293,7 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
         env.pop(f"JAPKA_{suffix}", None)
         env.pop(f"RILL_{suffix}", None)
     env.pop("JPM_ACME_WEBROOT", None)
+    env.pop("DENY_IPS", None)
     if file_config:
         path = root / "default-h3.json"
         config = {"tls": initial}
@@ -253,6 +306,8 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
         cert.write_bytes((root / initial["cert"]).read_bytes())
         key.write_bytes((root / initial["key"]).read_bytes())
         env.update(TLS_CERT=str(cert), TLS_KEY=str(key))
+    if HAS_QUICHE and not file_config:
+        check_h3_ip_denied(secure, root / initial["cert"], backend, env, root / "h3-denied.log")
     log = root / f"{source}-h3.log"
     with log.open("w") as stderr:
         proc = subprocess.Popen([JAPKA], env=env, stderr=stderr)
@@ -266,6 +321,10 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
             wait_for_h3_backend(proc, log, QUICHE_H3)
             asyncio.run(check_h3(secure, "default.test", root / initial["cert"], backend.h3_release))
             asyncio.run(check_h3_disconnect(secure, root / initial["cert"], backend))
+            if not file_config:
+                status, body = asyncio.run(h3_ip_policy_response(secure, root / initial["cert"]))
+                assert (status, body) == (b"200", f"healthy {IP_POLICY_ROUTE}".encode())
+                assert backend.h3_policy_requests.get_nowait() == IP_POLICY_ROUTE
             if smoke:
                 return
             rotated = certificate(root, f"{source}-rotated", "default.test")
@@ -292,10 +351,17 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
                     ))
                 except TimeoutError as error:
                     raise AssertionError("old HTTP/3 response timed out during certificate rotation") from error
+                wait_for_h3_backend(proc, log, QUICHE_H3, offset)
+                asyncio.run(check_h3(secure, "default.test", root / rotated["cert"], route=True))
             else:
-                reload_certificate()
-            wait_for_h3_backend(proc, log, QUICHE_H3, offset)
-            asyncio.run(check_h3(secure, "default.test", root / rotated["cert"], route=file_config))
+                with h2_connection(secure, root / initial["cert"], "default.test") as get:
+                    check_h2_alt_svc(get, secure)
+                    asyncio.run(check_h3_bounded_drain(
+                        secure, root / initial["cert"], backend, reload_certificate, get,
+                    ))
+                    wait_for_h3_backend(proc, log, QUICHE_H3, offset)
+                    asyncio.run(check_h3(secure, "default.test", root / rotated["cert"]))
+                    check_h2_alt_svc(get, secure)
             if file_config:
                 named = certificate(root, "file-added-name", "site.test")
                 # Keep this exact connection open through every transition.
@@ -743,6 +809,7 @@ if __name__ == "__main__":
         backend.release, backend.cancelled = Event(), Event()
         backend.truncated_uploads = Queue()
         backend.h3_release = Event()
+        backend.h3_policy_requests = Queue()
         Thread(target=backend.serve_forever, daemon=True).start()
         try:
             if args.http3_smoke:
@@ -765,6 +832,6 @@ if __name__ == "__main__":
     if (args.http3 or args.http3_smoke) and HAS_QUICHE:
         print("HTTP/3 static delivery, IP policy, proxy streaming, trailers and disconnect cancellation passed.")
     if args.http3 and HAS_QUICHE:
-        print("HTTP/3 rotation, named fallback, UDP contention and Alt-Svc changes on a reused H2 connection passed.")
+        print("HTTP/3 graceful and bounded rotation, named fallback, UDP contention and reused-H2 Alt-Svc passed.")
     if (args.http3 or args.http3_smoke) and not HAS_QUICHE:
         print("HTTP/2 fallback suppressed Alt-Svc and left UDP unbound.")

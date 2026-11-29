@@ -33,7 +33,7 @@ The test used macOS 27.2.1, one network worker per frontend, and a shared loopba
 
 The standalone Goose client in `perf/` runs each of the four workloads separately. It uses HTTP/1.1 keep-alive, reads every body, and verifies HTTP 200 and every fixture byte. Each transaction covers one complete response, including validation. A bad status, wrong protocol, truncated transfer, or changed byte fails the run. Japka’s published Cargo package has no load-test dependencies. [Goose client](../perf/src/main.rs) · [Suite launcher](../perf/run.py)
 
-From the repository root, build the server and client once. The smoke check starts a temporary frontend and origin and sends ten requests per workload. Linux CI runs this correctness check on pushes and pull requests.
+From the repository root, build the server and client once. Install the [native build tools](deployment.md#build-from-source) before building the server. The smoke check starts a temporary frontend and origin and sends ten requests per workload. Linux CI runs this correctness check on pushes and pull requests.
 
 ```sh
 cargo build --release --locked

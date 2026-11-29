@@ -4,19 +4,21 @@ use crate::PlainApp;
 use http_kit::{Body, FileRegion, Request};
 use http_kit_io::{BufResult, Write};
 use std::{io, net::SocketAddr};
+
 pub(super) async fn short_request<W: Write + http_kit_io::SendFile>(
     pending: &mut bytes::BytesMut,
     writer: &mut W,
     app: PlainApp,
     peer: SocketAddr,
     transport: Transport,
+    limits: &http_kit_h1::Limits,
 ) -> io::Result<Option<bool>> {
     use axum::http::Method;
     use bytes::Buf;
     use http_kit_h1::proto::{BodyKind, parse_request_head};
     // Parse a copy so delegation can replay the original wire bytes verbatim.
     let mut head = bytes::BytesMut::from(&pending[..]);
-    let Ok(Some(request)) = parse_request_head(&mut head, &Default::default()) else {
+    let Ok(Some(request)) = parse_request_head(&mut head, limits) else {
         return Ok(None);
     };
     if request.body != BodyKind::Empty
@@ -51,14 +53,21 @@ async fn send_response<W: Write + http_kit_io::SendFile>(
     response: axum::response::Response,
 ) -> io::Result<bool> {
     use axum::body::HttpBody;
+    use axum::http::StatusCode;
     use futures_util::FutureExt;
     use http_body_util::BodyExt;
     let (mut parts, mut body) = response.into_parts();
     let file = parts.extensions.remove::<FileRegion>();
-    let length = file
-        .as_ref()
-        .map(FileRegion::len)
-        .or_else(|| body.size_hint().exact());
+    let length = if matches!(
+        parts.status,
+        StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
+    ) {
+        None
+    } else {
+        file.as_ref()
+            .map(FileRegion::len)
+            .or_else(|| body.size_hint().exact())
+    };
     let mut headers = bytes::BytesMut::with_capacity(256);
     let date =
         axum::http::HeaderValue::from_str(&httpdate::fmt_http_date(std::time::SystemTime::now()))

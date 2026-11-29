@@ -23,7 +23,7 @@ For the three HTTP pool settings, the environment catalog’s `file_field` ident
 Install Japka from any directory with Cargo’s bin directory on your path. Create a separate working directory so the site only serves public files. The example uses `jq`, Python 3 and two loopback ports.
 
 ```sh
-cargo install japka
+cargo install --locked japka
 cd "$(mktemp -d)"
 mkdir public
 printf '{}\n' > active.json

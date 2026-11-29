@@ -509,36 +509,54 @@ server { server_name app.example; }
 
     #[test]
     fn underscore_upstream_and_duplicate_site_route_handling() {
-        let text = "\
-http {
-  upstream api_v1 { server 127.0.0.1:9001; }
-  server {
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        let invalid_root = if cfg!(windows) { "/var/www" } else { "var/www" };
+        let text = format!(
+            "\
+http {{
+  upstream api_v1 {{ server 127.0.0.1:9001; }}
+  server {{
     server_name app.example APP.EXAMPLE;
-    root /var/www/one;
-    location /api/ { proxy_pass http://api_v1; }
-  }
-  server {
+    root {drive}/var/www/one;
+    location /api/ {{ proxy_pass http://api_v1; }}
+  }}
+  server {{
     server_name app.example;
-    root /var/www/two;
-    location /api/ { proxy_pass http://api_v1; }
-  }
-}
-";
-        let dump = Dump::read(text, "nginx.conf").unwrap();
+    root {drive}/var/www/two;
+    location /api/ {{ proxy_pass http://api_v1; }}
+  }}
+  server {{
+    server_name invalid.example;
+    root {invalid_root};
+  }}
+}}
+"
+        );
+        let dump = Dump::read(&text, "nginx.conf").unwrap();
         let mut report = Report::default();
         let nodes = &dump.files[&dump.root];
         report.http(&nodes[0].children);
-        assert_eq!(report.sites.len(), 1);
+        assert_eq!(
+            report.sites,
+            [json!({"host":"app.example","root":format!("{drive}/var/www/one")})]
+        );
         assert_eq!(report.routes.len(), 1);
         assert_eq!(
             report.routes[0]["upstreams"],
             json!(["http://127.0.0.1:9001"])
         );
+        for directive in ["root", "proxy_pass"] {
+            assert!(
+                report.diagnostics.iter().any(|d| {
+                    d["directive"] == directive && d["code"] == "duplicate_definition"
+                })
+            );
+        }
         assert!(
             report
                 .diagnostics
                 .iter()
-                .any(|d| d["code"] == "duplicate_definition")
+                .any(|d| { d["directive"] == "root" && d["code"] == "unsupported_directive" })
         );
     }
 

@@ -1,19 +1,75 @@
-"""Exercise redirect destinations, SNI reload, and safe upstream failover."""
+"""Exercise HTTPS routing, SNI reload, failover, and HTTP/1.1 connection reuse."""
 import argparse
 import asyncio
+import gzip
 import json
 import os
 import socket
 import ssl
 import subprocess
-from http.client import HTTPConnection
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from http.client import HTTPConnection, HTTPResponse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Barrier, Event, Thread
 
+from proxy_streaming import Origin as StreamingOrigin
 from reload import free_port, listening, publish, reload, stop, wait_until
 from routing import Origin, JAPKA
+from sendfile import LARGE, read_exact_body, read_head, request
+
+REUSE_PAUSE = 0.02
+LARGE_PATH = "/large.txt"
+RELOAD_ROUTE = "/h3-reload/check"
+QUINN_H3 = b"Japka HTTP/3 backend: Quinn"
+QUICHE_H3 = b"Japka HTTP/3 backend: quiche"
+QUICHE_DRAIN = b"draining quiche"
+
+if os.name == "nt" and "JAPKA" not in os.environ:
+    JAPKA += ".exe"
+
+
+class EdgeOrigin(Origin):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        if self.path == "/api/split":
+            return StreamingOrigin.do_GET(self)
+        if self.path == "/api/edge-trailers":
+            from edge import send_stream
+
+            return send_stream(self.connection, self.server.h3_release)
+        if self.path != "/api/cancel":
+            return super().do_GET()
+        self.incomplete_response()
+
+    def incomplete_response(self):
+        # Leave the body incomplete so an upstream close proves cancellation.
+        self.connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfirst")
+        self.close_connection = True
+        self.connection.settimeout(5)
+        try:
+            closed = self.connection.recv(1) == b""
+        except ConnectionResetError:
+            closed = True
+        except TimeoutError:
+            closed = False
+        if closed:
+            self.server.cancelled.set()
+
+    def do_POST(self):
+        assert self.path in ("/upload/echo", "/upload/cancel"), self.path
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/upload/cancel":
+            return self.incomplete_response()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 def certificate(root, label, dns):
@@ -24,14 +80,288 @@ def certificate(root, label, dns):
     return {"cert": f"{label}.pem", "key": f"{label}.key"}
 
 
-async def quic_handshake(port, cert):
-    from aioquic.asyncio import connect
-    from aioquic.quic.configuration import QuicConfiguration
+async def check_h3(port, hostname, cert, release=None, *, route=False, before_release=None):
+    from edge import check_proxy_stream, verified_h3
 
-    config = QuicConfiguration(is_client=True, alpn_protocols=["h3"], server_name="site.test")
-    config.load_verify_locations(cafile=str(cert))
-    async with connect("127.0.0.1", port, configuration=config):
-        pass
+    async with asyncio.timeout(15):
+        async with verified_h3(port, cert, hostname) as client:
+            headers, body, trailers = await client.request(port, LARGE_PATH)
+            assert headers[b":status"] == b"200" and body == LARGE and not trailers
+            assert int(headers[b"content-length"]) == len(LARGE)
+            if release is not None:
+                await check_proxy_stream(client, port, release, before_release=before_release)
+            if route:
+                headers, body, _ = await client.request(port, RELOAD_ROUTE)
+                assert (headers[b":status"], body) == (b"200", f"healthy {RELOAD_ROUTE}".encode())
+
+
+async def check_h3_routes_reload(proc, log, path, config, port, cert, upstream):
+    from edge import verified_h3
+
+    async with asyncio.timeout(15):
+        async with verified_h3(port, cert, "default.test") as client:
+            headers, _, _ = await client.request(port, RELOAD_ROUTE)
+            assert headers[b":status"] == b"404", headers
+            config["routes"] = [
+                {"prefix": prefix, "upstreams": [upstream]} for prefix in ("/api/", "/h3-reload/")
+            ]
+            publish(path, config)
+            offset = log.stat().st_size
+            await asyncio.to_thread(reload, proc, log, b"configuration reloaded")
+            headers, body, _ = await client.request(port, RELOAD_ROUTE)
+            assert (headers[b":status"], body) == (b"200", f"healthy {RELOAD_ROUTE}".encode())
+            changes = log.read_bytes()[offset:]
+            assert QUICHE_H3 not in changes and QUINN_H3 not in changes and QUICHE_DRAIN not in changes, changes
+
+
+def wait_for_h3_backend(proc, log, marker, offset=0):
+    wait_until(proc, log, marker, lambda: marker in log.read_bytes()[offset:])
+
+
+def check_default_h3(root, backend, *, file_config=False, smoke=False):
+    plain, secure = free_port(), free_port()
+    source = "file" if file_config else "env"
+    initial = certificate(root, f"{source}-initial", "default.test")
+    upstream = f"127.0.0.1:{backend.server_port}"
+    env = dict(os.environ, LISTEN=f"127.0.0.1:{plain}", TLS_LISTEN=f"127.0.0.1:{secure}",
+               DOCUMENT_ROOT=str(root), COMPRESS="0", UPSTREAMS=upstream)
+    for suffix in ("CONFIG", "ROUTES", "HTTPS_REDIRECT"):
+        env.pop(f"JAPKA_{suffix}", None)
+        env.pop(f"RILL_{suffix}", None)
+    env.pop("JPM_ACME_WEBROOT", None)
+    if file_config:
+        path = root / "default-h3.json"
+        config = {"tls": initial}
+        publish(path, config)
+        env["JAPKA_CONFIG"] = str(path)
+        env.pop("TLS_CERT", None)
+        env.pop("TLS_KEY", None)
+    else:
+        cert, key = root / "active.pem", root / "active.key"
+        cert.write_bytes((root / initial["cert"]).read_bytes())
+        key.write_bytes((root / initial["key"]).read_bytes())
+        env.update(TLS_CERT=str(cert), TLS_KEY=str(key))
+    log = root / f"{source}-h3.log"
+    uses_quiche = sys.platform in ("darwin", "linux", "win32")
+    initial_backend = QUICHE_H3 if uses_quiche else QUINN_H3
+    with log.open("w") as stderr:
+        proc = subprocess.Popen([JAPKA], env=env, stderr=stderr)
+        try:
+            wait_until(proc, log, f"{source} default H3 listening", lambda: listening(secure))
+            wait_for_h3_backend(proc, log, initial_backend)
+            asyncio.run(check_h3(secure, "default.test", root / initial["cert"], backend.h3_release))
+            if smoke:
+                return
+            rotated = certificate(root, f"{source}-rotated", "default.test")
+            if file_config:
+                asyncio.run(check_h3_routes_reload(proc, log, path, config, secure, root / initial["cert"], upstream))
+                config["tls"] = dict(rotated)
+            else:
+                cert.write_bytes((root / rotated["cert"]).read_bytes())
+                key.write_bytes((root / rotated["key"]).read_bytes())
+            offset = log.stat().st_size
+
+            def reload_certificate():
+                if file_config:
+                    publish(path, config)
+                reload(proc, log, b"configuration reloaded")
+                if uses_quiche:
+                    wait_for_h3_backend(proc, log, QUICHE_DRAIN, offset)
+
+            if file_config and uses_quiche:
+                # Keep the old request in flight until the server starts draining.
+                try:
+                    asyncio.run(check_h3(
+                        secure, "default.test", root / initial["cert"], backend.h3_release,
+                        before_release=lambda: asyncio.to_thread(reload_certificate),
+                    ))
+                except TimeoutError as error:
+                    raise AssertionError("old HTTP/3 response timed out during certificate rotation") from error
+            else:
+                reload_certificate()
+            if uses_quiche:
+                wait_for_h3_backend(proc, log, QUICHE_H3, offset)
+            asyncio.run(check_h3(secure, "default.test", root / rotated["cert"], route=file_config))
+            if file_config:
+                named = certificate(root, "file-added-name", "site.test")
+                config["tls"]["hosts"] = [dict(named, host="site.test")]
+                publish(path, config)
+                offset = log.stat().st_size
+                reload(proc, log, b"configuration reloaded")
+                if uses_quiche:
+                    wait_for_h3_backend(proc, log, QUICHE_DRAIN, offset)
+                    wait_for_h3_backend(proc, log, QUINN_H3, offset)
+                asyncio.run(check_h3(secure, "site.test", root / named["cert"], route=True))
+        finally:
+            stop(proc)
+
+
+def check_tls_static(port, trust):
+    host = {"Host": "site.test"}
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+        with trust.wrap_socket(raw, server_hostname=host["Host"]) as client, client.makefile("rb") as reader:
+            assert client.selected_alpn_protocol() == "http/1.1"
+            client.sendall(request("HEAD", LARGE_PATH, host))
+            head = read_head(reader)
+            assert int(head[b"content-length"]) == len(LARGE)
+            assert b"transfer-encoding" not in head
+            # Reuse after idle, then pipeline no-body, ranged and complete responses.
+            time.sleep(REUSE_PAUSE)
+            client.sendall(
+                request("HEAD", LARGE_PATH, {**host, "If-None-Match": head[b"etag"].decode()})
+                + request("GET", LARGE_PATH, {**host, "If-None-Match": head[b"etag"].decode()})
+                + request("GET", LARGE_PATH, dict(host, Range="bytes=123-456"))
+                + request("GET", LARGE_PATH, host)
+                + request("GET", "/api/after-file", dict(host, Connection="close"))
+            )
+            for _ in range(2):
+                cached = read_head(reader, 304)
+                assert cached[b"etag"] == head[b"etag"]
+                assert b"content-length" not in cached and b"transfer-encoding" not in cached
+            partial = read_head(reader, 206)
+            assert partial[b"content-range"] == f"bytes 123-456/{len(LARGE)}".encode()
+            read_exact_body(reader, partial, LARGE[123:457])
+            complete = read_head(reader)
+            for field in (b"content-type", b"accept-ranges", b"etag", b"last-modified"):
+                assert complete[field] == head[field], field
+            read_exact_body(reader, complete, LARGE)
+            read_exact_body(reader, read_head(reader), b"healthy /api/after-file")
+            assert reader.read(1) == b"", "expected TLS EOF after Connection: close"
+
+
+def check_tls_static_fallback(root, env, secure, certificate):
+    trust = ssl.create_default_context(cafile=str(certificate))
+    # No ALPN forces the listener to default to HTTP/1.1.
+    log = root / "fallback.log"
+    for sendfile, compress in (("0", "0"), ("1", "1")):
+        with log.open("w") as output:
+            proc = subprocess.Popen([JAPKA], stderr=output, env=dict(
+                env, JAPKA_SENDFILE=sendfile, COMPRESS=compress,
+            ))
+        try:
+            wait_until(proc, log, "fallback TLS listening", lambda: listening(secure))
+            with socket.create_connection(("127.0.0.1", secure), timeout=5) as raw:
+                with trust.wrap_socket(raw, server_hostname="site.test") as client:
+                    assert client.selected_alpn_protocol() is None
+                    for encoding in ("identity", "gzip") if compress == "1" else ("identity",):
+                        client.sendall(request("GET", LARGE_PATH, {
+                            "Host": "site.test", "Accept-Encoding": encoding,
+                        }))
+                        with HTTPResponse(client) as response:
+                            response.begin()
+                            assert (response.version, response.status) == (11, 200)
+                            data = response.read()
+                            if encoding == "gzip":
+                                assert response.getheader("Content-Encoding") == "gzip"
+                                data = gzip.decompress(data)
+                            else:
+                                assert response.getheader("Content-Encoding") is None
+                                assert int(response.getheader("Content-Length")) == len(LARGE)
+                            assert data == LARGE, (sendfile, compress, encoding, len(data))
+        finally:
+            stop(proc)
+
+
+def check_tls_http1_reuse(port, trust, root, backend):
+    name = "site.test"
+    asset = root / "reuse.txt"
+    contents = b"static response over reused TLS"
+    asset.write_bytes(contents)
+    path = f"/{asset.name}"
+    get = request("GET", path, {"Host": name})
+
+    def connect(stack):
+        raw = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=3))
+        client = stack.enter_context(trust.wrap_socket(raw, server_hostname=name))
+        assert client.selected_alpn_protocol() == "http/1.1"
+        reader = stack.enter_context(client.makefile("rb"))
+        client.sendall(get)
+        read_exact_body(reader, read_head(reader), contents)
+        # Exercise reuse after the connection has been idle briefly.
+        time.sleep(REUSE_PAUSE)
+        return client, reader
+
+    with ExitStack() as stack:
+        client, reader = connect(stack)
+        client.sendall(request("HEAD", path, {"Host": name}))
+        assert int(read_head(reader)[b"content-length"]) == len(contents)
+        time.sleep(REUSE_PAUSE)
+        client.sendall(get)
+        read_exact_body(reader, read_head(reader), contents)
+        reader.close()
+        # unwrap sends close_notify and waits for the server's close_notify.
+        client.unwrap().close()
+
+    with ExitStack() as stack:
+        client, reader = connect(stack)
+        # Give Japka the incomplete head in its own TLS record.
+        client.sendall(get[:-1])
+        time.sleep(0.1)
+        client.sendall(get[-1:])
+        read_exact_body(reader, read_head(reader), contents)
+
+    with ExitStack() as stack:
+        client, reader = connect(stack)
+        upload = b"upload sent in multiple TLS records"
+        client.sendall(request("POST", "/upload/echo", {
+            "Host": name, "Content-Length": str(len(upload)),
+        }) + upload[:7])
+        time.sleep(0.1)
+        client.sendall(upload[7:] + get)
+        read_exact_body(reader, read_head(reader), upload)
+        read_exact_body(reader, read_head(reader), contents)
+
+    with ExitStack() as stack:
+        client, reader = connect(stack)
+        client.sendall(request("GET", "/api/split", {"Host": name}))
+        try:
+            assert int(read_head(reader)[b"content-length"]) == 10
+            assert reader.read(5) == b"first"
+            client.sendall(get)
+        finally:
+            backend.release.set()
+        assert reader.read(5) == b"-last"
+        read_exact_body(reader, read_head(reader), contents)
+
+    for method, cancel_path, body, pipeline in (
+        ("GET", "/api/cancel", b"", False),
+        ("POST", "/upload/cancel", b"completed upload", False),
+        ("GET", "/api/cancel", b"", True),
+    ):
+        backend.cancelled.clear()
+        with ExitStack() as stack:
+            client, reader = connect(stack)
+            headers = {"Host": name}
+            if body:
+                headers["Content-Length"] = str(len(body))
+            client.sendall(request(method, cancel_path, headers) + body)
+            assert int(read_head(reader)[b"content-length"]) == 10
+            assert reader.read(5) == b"first"
+            if pipeline:
+                client.sendall(get)
+                time.sleep(0.05)
+        assert backend.cancelled.wait(3), (method, pipeline, "TLS disconnect did not cancel upstream body")
+
+    with ExitStack() as stack:
+        client, reader = connect(stack)
+        client.sendall(request("GET", path, {"Host": name, "X-Large": "x" * (70 * 1024)}))
+        read_exact_body(reader, read_head(reader), contents)
+
+    with ExitStack() as stack:
+        client, _ = connect(stack)
+        start = time.monotonic()
+        # The 15-second header deadline starts after the previous response and must
+        # keep running when only part of the next request arrives.
+        time.sleep(8)
+        client.sendall(get[:-1])
+        client.settimeout(20 - (time.monotonic() - start))
+        with client.makefile("rb") as reader:
+            status = reader.readline()
+            if status:
+                assert status.startswith(b"HTTP/1.1 408 "), status
+                reader.read()  # Wait for EOF after the timeout response.
+        elapsed = time.monotonic() - start
+        assert 13 <= elapsed <= 20, f"TLS header timeout after {elapsed:.2f}s"
 
 
 def check(root, backend, refused, http3):
@@ -40,16 +370,19 @@ def check(root, backend, refused, http3):
     named = certificate(root, "site", "site.test")
     rotated = certificate(root, "rotated", "site.test")
     trust = ssl.create_default_context()
+    trust.set_alpn_protocols(["http/1.1"])
     for entry in (default, named, rotated):
         trust.load_verify_locations(str(root / entry["cert"]))
     peers = [f"127.0.0.1:{refused}", f"127.0.0.1:{backend.server_port}"]
     config = {"tls": dict(default, hosts=[dict(named, host="SITE.test")]),
               "routes": [{"prefix": p, "upstreams": peers, "failover": True}
-                         for p in ("/api/", "/post/", "/body/")]}
+                         for p in ("/api/", "/post/", "/body/")]
+                        + [{"prefix": "/upload/", "upstreams": [peers[1]]}]}
     path, log = root / "config.json", root / "log"
     publish(path, config)
     env = dict(os.environ, LISTEN=f"127.0.0.1:{plain}", TLS_LISTEN=f"127.0.0.1:{secure}",
-               JAPKA_CONFIG=str(path), JAPKA_HTTPS_REDIRECT=f"site.test:{secure}", DOCUMENT_ROOT=str(root))
+               JAPKA_CONFIG=str(path), JAPKA_HTTPS_REDIRECT=f"site.test:{secure}", DOCUMENT_ROOT=str(root),
+               JAPKA_SENDFILE="1", COMPRESS="0")
 
     def tls_request(host, method="GET", target="/", body=None):
         conn = HTTPConnection("127.0.0.1", secure, timeout=3)
@@ -80,29 +413,50 @@ def check(root, backend, refused, http3):
             assert tls_request("default.test")[0] != first
             assert tls_request("site.test", "POST", "/post/write", b"data")[1] == 502
             assert tls_request("site.test", "GET", "/body/read", b"data")[1] == 502
+            if http3:
+                wait_for_h3_backend(proc, log, QUINN_H3)
+                asyncio.run(check_h3(secure, "site.test", root / named["cert"], backend.h3_release))
             config["tls"]["hosts"] = [dict(rotated, host="site.test")]
             publish(path, config)
             reload(proc, log, b"configuration reloaded")
             if http3:
-                asyncio.run(asyncio.wait_for(quic_handshake(secure, root / rotated["cert"]), 5))
+                asyncio.run(check_h3(secure, "site.test", root / rotated["cert"]))
             second = tls_request("site.test")[0]
             assert second != first
             config["tls"]["hosts"][0]["key"] = default["key"]
             publish(path, config)
             reload(proc, log, b"reload rejected")
             assert tls_request("site.test")[0] == second
+            if http3:
+                asyncio.run(check_h3(secure, "site.test", root / rotated["cert"]))
+            check_tls_static(secure, trust)
+            check_tls_http1_reuse(secure, trust, root, backend)
         finally:
             stop(proc)
+    config["tls"]["hosts"][0]["key"] = rotated["key"]
+    publish(path, config)
+    check_tls_static_fallback(root, env, secure, root / rotated["cert"])
 
 
 def check_managed_hosts(root, backend):
     plain, secure = free_port(), free_port()
     default = certificate(root, "managed-default", "default.test")
     wildcard = certificate(root, "managed-wildcard", "*.apps.test")
+    exact = certificate(root, "managed-exact", "exact.apps.test")
     rotated = certificate(root, "managed-rotated", "*.apps.test")
     trust = ssl.create_default_context()
-    for entry in (default, wildcard, rotated):
+    trust.minimum_version = ssl.TLSVersion.TLSv1_3
+    trust.set_alpn_protocols(["http/1.1"])
+    for entry in (default, wildcard, exact, rotated):
         trust.load_verify_locations(str(root / entry["cert"]))
+    no_sni = ssl.create_default_context(cafile=str(root / default["cert"]))
+    # With no reference hostname, check the trusted default certificate by DER.
+    no_sni.check_hostname = False
+    no_sni.minimum_version = ssl.TLSVersion.TLSv1_3
+    no_sni.set_alpn_protocols(["http/1.1"])
+
+    def der(entry):
+        return ssl.PEM_cert_to_DER_cert((root / entry["cert"]).read_text())
 
     token_dir = root / "tokens"
     token_dir.mkdir()
@@ -110,7 +464,10 @@ def check_managed_hosts(root, backend):
     path, log = root / "managed.json", root / "managed.log"
     upstream = f"127.0.0.1:{backend.server_port}"
     config = {
-        "tls": dict(default, hosts=[dict(wildcard, host="*.apps.test")]),
+        "tls": dict(default, hosts=[
+            dict(wildcard, host="*.apps.test"),
+            dict(exact, host="exact.apps.test"),
+        ]),
         "routes": [
             {"host": "*.apps.test", "prefix": "/", "upstreams": [upstream]},
             {"host": "plain.apps.test", "prefix": "/", "upstreams": [upstream]},
@@ -137,57 +494,112 @@ def check_managed_hosts(root, backend):
     changed = plan["jpm_hosts"]["changes"][0]
     assert changed["before"]["hsts"] and not changed["after"]["hsts"]
 
-    def request(host, target="/", sni=None):
-        conn = HTTPConnection("127.0.0.1", secure if sni else plain, timeout=3)
+    def plain_request(host, target="/"):
+        conn = HTTPConnection("127.0.0.1", plain, timeout=5)
         try:
-            fingerprint = None
-            if sni:
-                conn.connect()
-                conn.sock = trust.wrap_socket(conn.sock, server_hostname=sni)
-                fingerprint = conn.sock.getpeercert(binary_form=True)
             conn.request("GET", target, headers={"Host": host})
             res = conn.getresponse()
-            return res.status, res.headers, res.read(), fingerprint
+            return res.status, res.headers, res.read()
         finally:
             conn.close()
+
+    def secure_request(host, sni, target="/shop", session=None):
+        context = no_sni if sni is None else trust
+        with socket.create_connection(("127.0.0.1", secure), timeout=5) as raw:
+            with context.wrap_socket(raw, server_hostname=sni, session=session) as client:
+                assert client.selected_alpn_protocol() == "http/1.1"
+                client.sendall(request("GET", target, {"Host": host}))
+                with HTTPResponse(client) as response:
+                    response.begin()
+                    body = response.read()
+                    return (response.status, response.headers, body, client.getpeercert(binary_form=True),
+                            client.session, client.session_reused)
 
     with log.open("w") as stderr:
         proc = subprocess.Popen([JAPKA], env=env, stderr=stderr)
         try:
             wait_until(proc, log, "managed TLS listening", lambda: listening(secure))
             name = "shop.apps.test"
-            status, headers, _, _ = request(name, "/shop?q=1")
+            status, headers, _ = plain_request(name, "/shop?q=1")
             assert status == 301 and headers["Location"] == f"https://{name}/shop?q=1"
-            assert request("plain.apps.test")[0] == 200
-            assert request("plain.apps.test", sni=name)[0] == 421
-            assert request(name, "/.well-known/acme-challenge/test-token")[2] == b"challenge response"
-            assert request(name, "/.well-known/acme-challenge/absent")[0] == 404
-            assert request("missing.test")[0] == 404
-            status, headers, _, _ = request("redirect.test", "/shop?q=1")
+            assert plain_request("plain.apps.test")[0] == 200
+            assert secure_request("plain.apps.test", name)[0] == 421
+            assert plain_request(name, "/.well-known/acme-challenge/test-token")[2] == b"challenge response"
+            assert plain_request(name, "/.well-known/acme-challenge/absent")[0] == 404
+            assert plain_request("missing.test")[0] == 404
+            status, headers, _ = plain_request("redirect.test", "/shop?q=1")
             assert status == 308 and headers["Location"] == "https://target.test/shop?q=1"
-            status, headers, body, first = request(name, "/shop", sni=name)
+            status, headers, body, first, ticket, reused = secure_request(name, name)
             assert status == 200 and body == b"healthy /shop" and headers["Strict-Transport-Security"]
-            config["tls"]["hosts"] = [dict(rotated, host="*.apps.test")]
+            assert first == der(wildcard)
+            assert not reused and ticket.has_ticket, "initial TLS 1.3 exchange did not yield a ticket"
+            status, _, body, cert, next_ticket, reused = secure_request(name, name, session=ticket)
+            assert reused, "second TLS 1.3 connection did not resume"
+            assert (status, body, cert) == (200, b"healthy /shop", first)
+            assert next_ticket.has_ticket and next_ticket.id != ticket.id
+
+            cases = [
+                (name, "SHOP.apps.test", 200, wildcard),
+                ("exact.apps.test", "exact.apps.test", 200, exact),
+                (name, "exact.apps.test", 421, exact),
+                (name, "default.test", 421, default),
+                (name, None, 421, default),
+            ]
+            barrier = Barrier(len(cases))
+
+            def check_connection(case):
+                host, sni, expected_status, expected_cert = case
+                barrier.wait(timeout=5)
+                status, _, body, cert, _, _ = secure_request(host, sni)
+                assert (status, cert) == (expected_status, der(expected_cert)), (host, sni, status)
+                if expected_status == 200:
+                    assert body == b"healthy /shop"
+
+            with ThreadPoolExecutor(len(cases)) as pool:
+                list(pool.map(check_connection, cases))
+
+            config["tls"]["hosts"][0] = dict(rotated, host="*.apps.test")
             publish(path, config)
             reload(proc, log, b"configuration reloaded")
-            assert request(name, sni=name)[3] != first
+            status, _, body, cert, _, reused = secure_request(name, name, session=next_ticket)
+            assert not reused, "ticket from the previous TLS generation resumed after certificate rotation"
+            assert (status, body, cert) == (200, b"healthy /shop", der(rotated))
         finally:
             stop(proc)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--http3", action="store_true", help="verify named QUIC certificate after reload using aioquic")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--http3", action="store_true", help="check default and named HTTP/3 listeners using aioquic")
+    mode.add_argument("--http3-smoke", action="store_true", help="check default HTTP/3 without Unix reload signals")
     args = parser.parse_args()
-    with TemporaryDirectory() as tmp, socket.socket() as refused, ThreadingHTTPServer(("127.0.0.1", 0), Origin) as backend:
-        # Reserve a non-listening port that also returns ECONNREFUSED on macOS.
-        refused.connect(backend.server_address)
+    with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), EdgeOrigin) as backend:
+        root = Path(tmp)
+        (root / LARGE_PATH.lstrip("/")).write_bytes(LARGE)
         backend.label = "healthy"
+        backend.release, backend.cancelled = Event(), Event()
+        backend.h3_release = Event()
         Thread(target=backend.serve_forever, daemon=True).start()
         try:
-            check(Path(tmp), backend, refused.getsockname()[1], args.http3)
-            check_managed_hosts(Path(tmp), backend)
+            if args.http3_smoke:
+                check_default_h3(root, backend, smoke=True)
+            else:
+                with socket.socket() as refused:
+                    # Reserve a non-listening port returning ECONNREFUSED on macOS.
+                    refused.connect(backend.server_address)
+                    check(root, backend, refused.getsockname()[1], args.http3)
+                check_managed_hosts(root, backend)
+            if args.http3:
+                check_default_h3(root, backend)
+                check_default_h3(root, backend, file_config=True)
         finally:
             backend.shutdown()
-    print("HTTPS redirects, SNI selection and rotation, rollback, and connect-error failover passed.")
-    print("Managed host settings, wildcard SNI, ACME tokens, and live rotation passed.")
+    if not args.http3_smoke:
+        print("HTTPS redirects, SNI selection and rotation, rollback, and connect-error failover passed.")
+        print("HTTPS HTTP/1.1 reuse, static framing and fallback, uploads, streaming, cancellation and timeouts passed.")
+        print("Managed hosts, concurrent SNI selection, TLS 1.3 resumption, ACME tokens and live rotation passed.")
+    if args.http3 or args.http3_smoke:
+        print("HTTP/3 static delivery, proxy streaming and trailers passed.")
+    if args.http3:
+        print("HTTP/3 environment and JSON defaults, route reload, certificate rotation and named fallback passed.")

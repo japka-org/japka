@@ -8,6 +8,7 @@ import os
 import socket
 import ssl
 import subprocess
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -15,6 +16,7 @@ from threading import Thread
 from routing import launch
 from upstreams import certificates
 from reload import LOOPBACK, JAPKA, free_port, listening, make_certificate, publish, reload, stop, wait_until
+from sendfile import read_exact_body, request
 
 KEY = "dGhlIHNhbXBsZSBub25jZQ=="
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -217,9 +219,22 @@ def exercise(work, old, new, compress):
         assert read_frame(reader) == (1, new.label + b":after reload")
 
         secure, secure_reader = connect(tls_port, stack, trust)
-        send_upgrade(secure, "/api/socket?secure=1")
-        assert read_head(secure_reader)[0] == 101
+        secure.sendall(request("GET", "/ready.txt"))
+        status, headers = read_head(secure_reader)
+        assert status == 200
+        read_exact_body(secure_reader, headers, b"ready")
+        time.sleep(0.02)
+        send_upgrade(secure, "/api/socket?secure=1", early=frame(b"early TLS frame", masked=True))
+        status, headers = read_head(secure_reader)
+        assert status == 101, (status, headers)
+        assert headers[b"connection"] == b"upgrade"
+        assert headers[b"upgrade"] == b"websocket"
+        assert headers[b"sec-websocket-accept"] == ACCEPT.encode()
+        assert headers[b"sec-websocket-protocol"] == b"echo"
+        for name in (b"x-response-hop", b"content-encoding", b"content-length", b"transfer-encoding"):
+            assert name not in headers, headers
         assert read_frame(secure_reader) == (1, old.label)
+        assert read_frame(secure_reader) == (1, old.label + b":early TLS frame")
         secure.sendall(frame(b"encrypted downstream", masked=True))
         assert read_frame(secure_reader) == (1, old.label + b":encrypted downstream")
 
@@ -228,21 +243,23 @@ def exercise(work, old, new, compress):
             assert read_frame(stream) == (8, b"")
             assert not stream.read(1)
 
-        for path, expected in [("/api/reject", 403), ("/api/bad-accept", 502),
-                               ("/api/bad-protocol", 502), ("/api/bad-key", 400)]:
-            with ExitStack() as failure:
-                client, stream = connect(http_port, failure)
-                send_upgrade(client, path, key="invalid" if expected == 400 else KEY)
-                status, headers = read_head(stream)
-                assert status == expected, (path, status, headers)
-                assert b"upgrade" not in headers
-                if expected == 403:
-                    assert stream.read(int(headers[b"content-length"])) == b"origin rejected upgrade"
+        for port, context in ((http_port, None), (tls_port, trust)):
+            for path, expected in [("/api/reject", 403), ("/api/bad-accept", 502),
+                                   ("/api/bad-protocol", 502), ("/api/bad-key", 400)]:
+                with ExitStack() as failure:
+                    client, stream = connect(port, failure, context)
+                    send_upgrade(client, path, key="invalid" if expected == 400 else KEY)
+                    status, headers = read_head(stream)
+                    assert status == expected, (path, status, headers)
+                    assert b"upgrade" not in headers
+                    if expected == 403:
+                        assert stream.read(int(headers[b"content-length"])) == b"origin rejected upgrade"
 
 
 def main():
     with TemporaryDirectory() as directory, ExitStack() as stack:
         work = Path(directory)
+        (work / "ready.txt").write_bytes(b"ready")
         make_certificate(work, "edge")
         certificates(work)
         upstream_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -8,14 +8,14 @@ Install the CLI with Cargo to serve files from your machine, run the published c
 
 ## Install with Cargo
 
-With a stable Rust toolchain on your path, install Japka from crates.io. You can run this from any directory.
+Cargo compiles Japka 0.4.0 and its native HTTP/3 dependencies. Install the [source build prerequisites](#source-build-prerequisites) before running:
 
 ```sh
-cargo install japka
+cargo install --locked japka
 japka --version
 ```
 
-For a prebuilt macOS binary, download the `macos-arm64` archive for Apple Silicon from the [release assets](https://github.com/japka-org/japka/releases/latest).
+Prebuilt archives are available for Linux x86-64, Apple Silicon macOS, and Windows x86-64. [Release assets](https://github.com/japka-org/japka/releases/latest)
 
 To serve an existing site, open a terminal in the directory containing your **public website files**. Check that Japka can read the site, then start the server.
 
@@ -108,8 +108,19 @@ Run `japka config test` with the same working directory, environment, and files 
 ## Other deployment options
 
 - **Prebuilt binaries.** The release archives include the executable and sample site. Extract the archive and start Japka from the directory containing `public/`. [Release downloads](https://github.com/japka-org/japka/releases/latest)
-- **Source builds.** From the repository root, use `cargo build --release --locked` for the native binary or `docker build -f deploy/Dockerfile -t japka .` for an image.
 - **TLS and additional ports.** HTTPS uses TCP. HTTP/3 also needs UDP on the TLS port. For TCP or UDP forwarding, expose each listener’s port and protocol on the Service. [HTTPS and HTTP/3 on Kubernetes](edge.md#kubernetes-tls-and-http3) · [TCP and UDP forwarding](streams.md#kubernetes)
+
+### Build from source
+
+Install the [source build prerequisites](#source-build-prerequisites), then run `cargo build --release --locked` from the repository root. To build an image with the native tools installed in the build stage, run `docker build -f deploy/Dockerfile -t japka .`.
+
+#### Source build prerequisites
+
+Both a Cargo install and a repository build need a stable Rust toolchain (HTTP Kit requires Rust 1.95 or newer), CMake 3.22 or newer, and native tools for quiche and BoringSSL.
+
+- On Debian or Ubuntu, install `build-essential cmake clang libclang-dev`.
+- On macOS, install the Xcode Command Line Tools and CMake.
+- On Windows x86-64, install the Visual Studio C++ Build Tools, CMake, LLVM, and NASM. If bindgen cannot find LLVM, set `LIBCLANG_PATH` to the LLVM `bin` directory.
 
 ### Apple containers
 
@@ -117,7 +128,7 @@ On Apple silicon, Apple’s `container` can run the same GHCR image. Start the r
 
 ### Native Windows
 
-In PowerShell, install with `cargo install japka`. Open the public site directory, validate the configuration, and start the server.
+Install the [Windows build prerequisites](#source-build-prerequisites) and run `cargo install --locked japka`, or download the prebuilt Windows archive. In PowerShell, open the public site directory, validate the configuration, and start the server.
 
 ```powershell
 $env:DOCUMENT_ROOT = (Get-Location).Path

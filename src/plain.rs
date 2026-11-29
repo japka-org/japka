@@ -1,19 +1,23 @@
-//! Plaintext HTTP/1 with ordered file regions and prior-knowledge HTTP/2 selection.
-use crate::PlainApp;
-use axum::extract::ConnectInfo;
+//! Shared HTTP/1 connections and plaintext prior-knowledge HTTP/2 selection.
+use crate::{PeerAddr, PlainApp};
+use axum::Router;
 use http_kit::{Body, FileRegion, Request, Response};
 use http_kit_h1::{ServerConfig, ServerConnection, ServerOutcome, Upgraded};
-use http_kit_io::{BufResult, FromStd, Listener, Read, Split, Write, tokio::Tokio};
-use hyper_util::{
-    rt::{TokioExecutor, TokioIo},
-    service::TowerToHyperService,
+use http_kit_io::{
+    BufResult, FromStd, Listener, Read, ReadOwned, SendFile, SpliceRead, SpliceWrite, Split, Timer,
+    Write, tokio::Tokio,
 };
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use std::{io, net::SocketAddr, time::Duration};
+mod dispatch_workers;
 #[cfg(any(windows, target_os = "linux"))]
 mod file_writer;
+mod header_timer;
+mod peer;
 mod prefetched;
 mod short;
 mod workers;
+pub(crate) use dispatch_workers::ConnectionWorkers;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub use workers::WorkerReactors;
 
@@ -34,34 +38,79 @@ pub struct Transport {
     pub regions: bool,
 }
 
+pub(crate) struct Https {
+    pub(crate) peer: SocketAddr,
+    pub(crate) sni: crate::edge::NegotiatedSni,
+    /// The edge has enabled regions on this connection's encrypted writer.
+    pub(crate) file_regions: bool,
+}
+
+/// Serve HTTP/1 over the TLS transport with the edge's secure Router.
+pub(crate) async fn serve_http1<R, W>(
+    read: R,
+    write: W,
+    mut config: ServerConfig,
+    app: Router,
+    metadata: Https,
+) -> io::Result<()>
+where
+    R: ReadOwned + SpliceRead,
+    W: Write + SendFile + SpliceWrite,
+{
+    let header_timeout = Some(crate::edge::HEADER_READ_TIMEOUT);
+    config.read_buffer_size = 1024;
+    // Retain Hyper's previous HTTPS request-head capacity.
+    config.limits.max_head_size = 408 * 1024;
+    config.header_read_timeout = header_timeout;
+    config.keep_alive_timeout = header_timeout;
+    config.body_read_timeout = None;
+    let timer = header_timer::HeaderTimer::default();
+    let Https {
+        peer,
+        sni,
+        file_regions,
+    } = metadata;
+    let transport = Transport {
+        static_only: false,
+        regions: file_regions,
+    };
+    #[cfg(target_os = "linux")]
+    let write = file_writer::FileWriter { inner: write };
+    let activity = std::sync::Arc::new(peer::Activity::default());
+    let read = peer::Reader::new(read, bytes::Bytes::new(), activity.clone());
+    let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
+        timer.reset();
+        let app = app.clone();
+        let sni = sni.clone();
+        let activity = activity.clone();
+        async move {
+            let mut req = request(peer, transport, req);
+            req.extensions_mut().insert(sni);
+            let watch = !req.headers().contains_key(axum::http::header::UPGRADE);
+            let response = activity
+                .respond(watch, async {
+                    tower::ServiceExt::oneshot(app, req).await.unwrap()
+                })
+                .await;
+            crate::edge::normalize_headers(response)
+        }
+    });
+    tokio::select! {
+        biased;
+        result = serve => result,
+        result = read.closed() => result,
+    }
+}
+
 pub async fn serve(
     listener: tokio::net::TcpListener,
     app: PlainApp,
     transport: Transport,
 ) -> io::Result<()> {
     let listener = Tokio.tcp_listener(listener.into_std()?)?;
-    let runtime = tokio::runtime::Handle::current();
-    let workers = runtime.metrics().num_workers();
-    let mut senders = Vec::with_capacity(workers - 1);
-    for index in 1..workers {
-        let (sender, mut incoming) =
-            tokio::sync::mpsc::channel::<(http_kit_io::tokio::TcpStream, SocketAddr)>(64);
-        let runtime = runtime.clone();
-        let app = app.clone();
-        // http-kit's owned-I/O futures are thread-local. Share Tokio's existing
-        // reactor and bounded blocking pool across these connection executors.
-        std::thread::Builder::new()
-            .name(format!("japka-h1-{index}"))
-            .spawn(move || {
-                runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
-                    while let Some((stream, peer)) = incoming.recv().await {
-                        spawn_socket(stream, peer, app.clone(), transport);
-                    }
-                }));
-            })?;
-        senders.push(sender);
-    }
-    let mut next = 0;
+    let mut workers = ConnectionWorkers::new(move |(stream, peer)| {
+        spawn_socket(stream, peer, app.clone(), transport);
+    })?;
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -72,32 +121,7 @@ pub async fn serve(
                 continue;
             }
         };
-        if senders.is_empty() || next == senders.len() {
-            spawn_socket(stream, peer, app.clone(), transport);
-            next = 0;
-        } else {
-            let mut pair = Some((stream, peer));
-            for offset in 0..senders.len() {
-                let target = (next + offset) % senders.len();
-                let item = pair.take().unwrap();
-                match senders[target].try_send(item) {
-                    Ok(()) => {
-                        next = target + 1;
-                        break;
-                    }
-                    Err(tokio::sync::mpsc::error::TrySendError::Full(returned)) => {
-                        pair = Some(returned);
-                    }
-                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                        return Err(io::Error::other("HTTP/1 worker stopped"));
-                    }
-                }
-            }
-            if let Some((stream, peer)) = pair {
-                spawn_socket(stream, peer, app.clone(), transport);
-                next = 0;
-            }
-        }
+        workers.dispatch((stream, peer))?;
     }
 }
 
@@ -121,6 +145,11 @@ async fn serve_socket(
     stream.get_ref().set_nodelay(true)?;
     let mut config = ServerConfig::default();
     config.read_buffer_size = 1024;
+    if !transport.regions && !transport.static_only {
+        // Retain the former public HTTP/1 listener's request limits.
+        config.limits.max_head_size = 408 * 1024;
+        config.body_read_timeout = None;
+    }
     let idle = config.keep_alive_timeout.unwrap();
     let mut pending = bytes::BytesMut::with_capacity(1024);
     let preface_timeout = idle.min(Duration::from_secs(30));
@@ -128,7 +157,7 @@ async fn serve_socket(
         Ok(Ok(Sniff::Http2)) => {
             let service = tower::ServiceBuilder::new()
                 .map_request(move |mut req: hyper::Request<_>| {
-                    req.extensions_mut().insert(ConnectInfo(peer));
+                    req.extensions_mut().insert(PeerAddr(peer));
                     if transport.static_only {
                         req.extensions_mut().insert(Transport {
                             regions: false,
@@ -142,9 +171,7 @@ async fn serve_socket(
             let mut socket = stream.into_inner();
             let (read, write) = socket.split();
             let io = tokio::io::join(pending.as_ref().chain(read), write);
-            let mut h2 = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
-            h2.max_concurrent_streams(256);
-            return h2
+            return crate::edge::h2_builder()
                 .serve_connection(TokioIo::new(io), TowerToHyperService::new(service))
                 .await
                 .map_err(io::Error::other);
@@ -153,6 +180,22 @@ async fn serve_socket(
         Ok(Ok(Sniff::Http1)) => {}
         Ok(Err(error)) => return Err(error),
         Err(_) => return Ok(()),
+    }
+    if !transport.regions {
+        let (read, write) = stream.split();
+        if !transport.static_only {
+            return Box::pin(serve_buffered_h1(
+                read,
+                write,
+                config,
+                app,
+                peer,
+                transport,
+                pending.freeze(),
+            ))
+            .await;
+        }
+        return serve_socket_h1(read, write, peer, app, transport, config, pending).await;
     }
     #[cfg(windows)]
     let socket = crate::transmitfile::socket(stream.get_ref())?;
@@ -163,7 +206,19 @@ async fn serve_socket(
         #[cfg(windows)]
         socket,
     };
-    let mut write = write;
+    serve_socket_h1(read, write, peer, app, transport, config, pending).await
+}
+
+async fn serve_socket_h1<W: Write + SendFile + SpliceWrite>(
+    read: http_kit_io::ReadHalf<http_kit_io::tokio::TcpStream>,
+    mut write: W,
+    peer: SocketAddr,
+    app: PlainApp,
+    transport: Transport,
+    config: ServerConfig,
+    mut pending: bytes::BytesMut,
+) -> io::Result<()> {
+    let idle = config.keep_alive_timeout.unwrap();
     let tcp = read.get_ref().get_ref();
     loop {
         if pending.is_empty() {
@@ -188,6 +243,7 @@ async fn serve_socket(
             app.clone(),
             peer,
             transport,
+            &config.limits,
         ))
         .await?
         {
@@ -196,31 +252,81 @@ async fn serve_socket(
             None => break,
         }
     }
-    Box::pin(async move {
-        let read = prefetched::Reader::new(pending.freeze(), read);
-        let connection = ServerConnection::new(read, write, Tokio, config);
-        if let ServerOutcome::Upgraded {
-            upgraded,
-            mut response,
-        } = connection
-            .serve(&|req| Box::pin(respond(app.clone(), peer, transport, req)))
-            .await
-            .map_err(io::Error::other)?
-            && let Some(tunnel) = response
-                .extensions
-                .remove::<crate::websocket::Tunnel>()
-                .and_then(|t| t.take())
-        {
-            let (upstream, _lease) = tunnel;
-            relay(
-                upgraded,
-                TokioIo::new(upstream.await.map_err(io::Error::other)?),
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    let read = prefetched::Reader::new(pending.freeze(), read);
+    Box::pin(serve_h1(read, write, config, Tokio, |req| {
+        dispatch(app.clone(), peer, transport, req)
+    }))
     .await
+}
+
+async fn serve_buffered_h1<R, W>(
+    read: R,
+    write: W,
+    config: ServerConfig,
+    app: PlainApp,
+    peer: SocketAddr,
+    transport: Transport,
+    pending: bytes::Bytes,
+) -> io::Result<()>
+where
+    R: ReadOwned + SpliceRead,
+    W: Write + SendFile + SpliceWrite,
+{
+    let timer = header_timer::HeaderTimer::default();
+    let activity = std::sync::Arc::new(peer::Activity::default());
+    let read = peer::Reader::new(read, pending, activity.clone());
+    let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
+        timer.reset();
+        let activity = activity.clone();
+        let watch = !req.headers().contains_key(axum::http::header::UPGRADE);
+        let response = dispatch(
+            app.clone(),
+            peer,
+            transport,
+            req.map(|body| activity.watch_upload(body)),
+        );
+        async move { activity.respond(watch, response).await }
+    });
+    tokio::select! {
+        biased;
+        result = serve => result,
+        result = read.closed() => result,
+    }
+}
+
+async fn serve_h1<R, W, T, F>(
+    read: R,
+    write: W,
+    config: ServerConfig,
+    timer: T,
+    service: impl Fn(Request) -> F,
+) -> io::Result<()>
+where
+    R: ReadOwned + SpliceRead,
+    W: Write + SendFile + SpliceWrite,
+    T: Timer,
+    F: Future<Output = axum::response::Response>,
+{
+    let connection = ServerConnection::new(read, write, timer, config);
+    if let ServerOutcome::Upgraded {
+        upgraded,
+        mut response,
+    } = connection
+        .serve(&|req| Box::pin(respond(service(req))))
+        .await
+        .map_err(io::Error::other)?
+        && let Some((upstream, _lease)) = response
+            .extensions
+            .remove::<crate::websocket::Tunnel>()
+            .and_then(|t| t.take())
+    {
+        relay(
+            upgraded,
+            TokioIo::new(upstream.await.map_err(io::Error::other)?),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 enum Sniff {
@@ -288,6 +394,7 @@ async fn relay<R: Read, W: Write>(
             buf.truncate(n);
             let BufResult(result, returned) = client.write.write_all(buf).await;
             result?;
+            client.write.flush().await?;
             buf = returned;
         }
         client.write.shutdown().await
@@ -302,21 +409,39 @@ async fn dispatch(
     transport: Transport,
     req: Request,
 ) -> axum::response::Response {
-    let (mut parts, incoming) = req.into_parts();
-    parts.extensions.insert(ConnectInfo(peer));
-    parts.extensions.insert(transport);
-    app.respond(axum::extract::Request::from_parts(
-        parts,
-        axum::body::Body::new(incoming),
-    ))
-    .await
+    crate::edge::normalize_headers(app.respond(request(peer, transport, req)).await)
 }
 
-async fn respond(app: PlainApp, peer: SocketAddr, transport: Transport, req: Request) -> Response {
-    let response = dispatch(app, peer, transport, req).await;
+fn request(peer: SocketAddr, transport: Transport, req: Request) -> axum::extract::Request {
+    let (mut parts, incoming) = req.into_parts();
+    parts.extensions.insert(PeerAddr(peer));
+    parts.extensions.insert(transport);
+    parts.extensions.insert(crate::websocket::KitUpgrade);
+    axum::extract::Request::from_parts(parts, axum::body::Body::new(incoming))
+}
+
+async fn respond(response: impl Future<Output = axum::response::Response>) -> Response {
+    kit_response(response.await)
+}
+
+pub(crate) fn kit_response(response: axum::response::Response) -> Response {
     let (mut parts, body) = response.into_parts();
     let body = match parts.extensions.remove::<FileRegion>() {
+        // The full encoder's file-send API takes usize, even when HTTP framing
+        // can describe a larger region. Stream such files in bounded chunks.
+        Some(region) if usize::try_from(region.len()).is_err() => {
+            Body::from_stream(region.into_stream())
+        }
         Some(region) => Body::from_file_region(region),
+        // An implicit zero length is invalid on 204 and can misdescribe a
+        // nonempty representation on 304. Kit would infer it on HEAD.
+        None if matches!(
+            parts.status,
+            axum::http::StatusCode::NO_CONTENT | axum::http::StatusCode::NOT_MODIFIED
+        ) =>
+        {
+            Body::from_stream(futures_util::stream::empty::<io::Result<bytes::Bytes>>())
+        }
         None if axum::body::HttpBody::is_end_stream(&body) => Body::empty(),
         None => {
             use http_body_util::{BodyExt, BodyStream, StreamBody};

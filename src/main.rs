@@ -18,7 +18,6 @@ mod streams;
 
 mod upstream;
 mod websocket;
-use axum::serve::ListenerExt;
 use axum::{
     Router,
     body::Body,
@@ -32,6 +31,7 @@ use hyper_util::{
 };
 use std::{
     env, io,
+    net::SocketAddr,
     path::PathBuf,
     sync::{
         Arc,
@@ -40,6 +40,9 @@ use std::{
     time::Duration,
 };
 use tokio::net::TcpListener;
+
+#[derive(Clone, Copy)]
+struct PeerAddr(SocketAddr);
 
 fn error_page(code: StatusCode) -> Response {
     let number = code.as_u16();
@@ -139,25 +142,20 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
     if routing::has_traversal_segment(req.uri().path()) {
         return error_page(StatusCode::BAD_REQUEST);
     }
-    let downstream = if websocket::requests_upgrade(req.headers()) {
-        if req.method() != axum::http::Method::GET
+    let upgrade = websocket::requests_upgrade(req.headers());
+    if upgrade
+        && (req.method() != axum::http::Method::GET
             || req.version() != axum::http::Version::HTTP_11
             || !websocket::connection_upgrade(req.headers())
             || !axum::body::HttpBody::is_end_stream(req.body())
-        {
-            return error_page(StatusCode::BAD_REQUEST);
-        }
-        let Some(upgrade) = websocket::downstream(&mut req) else {
-            return error_page(StatusCode::BAD_REQUEST);
-        };
-        Some(upgrade)
-    } else {
-        None
-    };
+            || req.extensions().get::<websocket::KitUpgrade>().is_none())
+    {
+        return error_page(StatusCode::BAD_REQUEST);
+    }
     *req.version_mut() = axum::http::Version::HTTP_11;
     strip_hop_headers(req.headers_mut());
-    let handshake = if let Some(downstream) = downstream {
-        let Some(handshake) = websocket::Handshake::new(downstream, req.headers()) else {
+    let handshake = if upgrade {
+        let Some(handshake) = websocket::Handshake::new(req.headers()) else {
             return error_page(StatusCode::BAD_REQUEST);
         };
         websocket::set_upgrade_headers(req.headers_mut());
@@ -196,28 +194,11 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
     let mut req = Request::from_parts(parts, body);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let result = loop {
-        let peer = &pool.servers[index];
-        req.headers_mut().insert(header::HOST, peer.host_header());
-        let result = if let Some(fixed) = pool.client.fixed()
-            && handshake.is_none()
-            && req.method() == axum::http::Method::GET
-            && req.uri().scheme().is_none()
-            && req.uri().authority().is_none()
-            && req.uri().path().starts_with('/')
-            && axum::body::HttpBody::is_end_stream(req.body())
-        {
-            tokio::time::timeout_at(deadline, fixed.request(req)).await
-        } else {
-            let mut parts = std::mem::take(req.uri_mut()).into_parts();
-            parts.scheme = Some(peer.scheme.clone());
-            parts.authority = Some(peer.authority.clone());
-            let Ok(uri) = Uri::from_parts(parts) else {
-                return error_page(StatusCode::BAD_REQUEST);
-            };
-            *req.uri_mut() = uri;
-            tokio::time::timeout_at(deadline, pool.client.request(req)).await
-        };
-        if matches!(&result, Ok(Err(upstream::RequestError::Connect)))
+        let result = pool
+            .client
+            .send(&pool.servers[index], req, handshake.is_some(), deadline)
+            .await;
+        if matches!(&result, Err(upstream::RequestError::Connect))
             && let Some(next_request) = retry.take()
             && let Some((next_index, next_lease)) = pool.select(Some(index))
         {
@@ -229,10 +210,10 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
         break result;
     };
     let mut response = match result {
-        Ok(Ok(response)) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
+        Ok(response) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
             websocket::switch_protocols(response, handshake, lease)
         }
-        Ok(Ok(mut response)) => {
+        Ok(mut response) => {
             strip_hop_headers(response.headers_mut());
             if matches!(
                 response.status(),
@@ -253,8 +234,11 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
             };
             pool.policy.cache_response(cache_key, response).await
         }
-        Ok(Err(_)) => error_page(StatusCode::BAD_GATEWAY),
-        Err(_) => error_page(StatusCode::GATEWAY_TIMEOUT),
+        Err(upstream::RequestError::InvalidUri) => return error_page(StatusCode::BAD_REQUEST),
+        Err(upstream::RequestError::Connect | upstream::RequestError::Exchange) => {
+            error_page(StatusCode::BAD_GATEWAY)
+        }
+        Err(upstream::RequestError::Timeout) => error_page(StatusCode::GATEWAY_TIMEOUT),
     };
     if logging {
         response
@@ -678,8 +662,7 @@ async fn run(
     let app = initial_policies.apply_inner(app, live.clone());
     let app = edge::redirect_from_env(app)?;
     let app = initial_policies.apply_access(app);
-    let (app, logging) = access_log::configure(app)?;
-    let requires_client_addr = logging || initial_policies.requires_client_addr();
+    let app = access_log::configure(app)?;
     let compression = initial_policies.compression_enabled();
     let address = match env_utf8("LISTEN")? {
         Some(value) => value,
@@ -733,7 +716,9 @@ async fn run(
     }
     if let Some(address) = tls_address {
         let secure = app.router.clone();
-        jobs.spawn(async move { edge::serve(&address, secure, live).await });
+        jobs.spawn_local(async move {
+            edge::serve(&address, secure, live, enable_sendfile && !compression).await
+        });
     }
     if let Some(addr) = static_addr {
         let static_listener = TcpListener::bind(&addr).await.map_err(|e| {
@@ -752,45 +737,19 @@ async fn run(
             },
         ));
     }
-    if enable_sendfile && !compression {
-        let transport = plain::Transport {
-            regions: true,
-            static_only: false,
+    let transport = plain::Transport {
+        regions: enable_sendfile && !compression,
+        static_only: false,
+    };
+    if let Some(reactors) = reactors {
+        let outcome = tokio::select! {
+            result = reactors.serve(listener, app, transport) => result,
+            _ = shutdown_signal() => Ok(()),
         };
-        if let Some(reactors) = reactors {
-            let outcome = tokio::select! {
-                result = reactors.serve(listener, app, transport) => result,
-                _ = shutdown_signal() => Ok(()),
-            };
-            access_log::flush();
-            return outcome;
-        }
-        jobs.spawn_local(plain::serve(listener, app, transport));
-    } else {
-        jobs.spawn(async move {
-            let listener = listener.tap_io(|stream| {
-                if let Err(error) = stream.set_nodelay(true) {
-                    eprintln!("could not set TCP_NODELAY on client socket: {error}");
-                }
-            });
-            if requires_client_addr {
-                axum::serve(
-                    listener,
-                    app.router
-                        .into_make_service_with_connect_info::<std::net::SocketAddr>(),
-                )
-                .await
-            } else if app.direct.is_none() {
-                axum::serve(listener, app.router).await
-            } else {
-                let service = tower::service_fn(move |req| {
-                    let app = app.clone();
-                    async move { Ok::<_, std::convert::Infallible>(app.respond(req).await) }
-                });
-                axum::serve(listener, tower::make::Shared::new(service)).await
-            }
-        });
+        access_log::flush();
+        return outcome;
     }
+    jobs.spawn_local(plain::serve(listener, app, transport));
     let outcome = tokio::select! {
         result = jobs.join_next() => {
             result

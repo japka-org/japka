@@ -1,6 +1,6 @@
 use axum::{
     body::{Body, Bytes, HttpBody},
-    extract::{ConnectInfo, Request, State},
+    extract::{Request, State},
     http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Version, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -10,7 +10,7 @@ use ipnet::{IpNet, Ipv4Net};
 use std::{
     collections::HashMap,
     env, io,
-    net::{IpAddr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv6Addr},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
@@ -399,11 +399,7 @@ impl Policies {
             drop(fill);
             drop(permit);
         });
-        let stream = async_stream::stream! {
-            while let Some(frame) = rx.recv().await {
-                yield frame;
-            }
-        };
+        let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
         Response::from_parts(parts, Body::new(http_body_util::StreamBody::new(stream)))
     }
 }
@@ -629,10 +625,10 @@ async fn invalidate_on_write(
 }
 
 async fn check_access(State(access): State<Arc<Access>>, request: Request, next: Next) -> Response {
-    let Some(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
+    let Some(peer) = request.extensions().get::<crate::PeerAddr>() else {
         return crate::error_page(StatusCode::FORBIDDEN);
     };
-    let ip = peer.ip().to_canonical();
+    let ip = peer.0.ip().to_canonical();
     if access.deny.iter().any(|net| net.contains(&ip))
         || (!access.allow.is_empty() && !access.allow.iter().any(|net| net.contains(&ip)))
     {

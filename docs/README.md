@@ -4,6 +4,8 @@
 
 Japka serves static websites, forwards HTTP requests to your applications, and balances traffic across backends.
 
+These guides describe Japka 0.4.0. For older installations, see the [0.3.2 guides](https://github.com/japka-org/japka/tree/v0.3.2/docs).
+
 ## Get running
 
 Let your AI help you set up and configure Japka. Copy this prompt into your AI assistant.

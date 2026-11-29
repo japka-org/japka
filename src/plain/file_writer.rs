@@ -5,7 +5,7 @@ use std::{borrow::Borrow, fs::File, io};
 pub(super) struct FileWriter<W> {
     pub inner: W,
     #[cfg(windows)]
-    pub socket: std::sync::Arc<socket2::Socket>,
+    pub socket: std::sync::Arc<std::os::windows::io::OwnedSocket>,
 }
 
 impl<W: Write> Write for FileWriter<W> {

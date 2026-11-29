@@ -15,13 +15,32 @@ artifacts rather than a source repository or secrets directory.
 ## Linux sendfile
 
 Ordinary plaintext HTTP/1 GETs larger than 64 KiB use the open file descriptor
-to transfer directly to the socket when compression is disabled. HEAD and
+to transfer directly to the socket when direct file delivery is enabled and
+compression is disabled. HEAD and
 matching validators skip reads of the body. Small files through 64 KiB use
 batched buffered reads and can share the response within a request group.
 
 The same plaintext port accepts static, proxy, and WebSocket requests.
-It supports HTTP/1 and prior-knowledge HTTP/2. Filesystems that do not
-support sendfile use buffered reads.
+It supports HTTP/1 and prior-knowledge HTTP/2 even when direct file transfer
+is disabled. Filesystems that do not support sendfile use buffered reads.
+
+On Linux, eligible HTTPS HTTP/1.1 GETs larger than 64 KiB can also use
+`sendfile` when the connection uses kernel TLS (kTLS). Japka requires Linux
+6.13 or newer with working kTLS, `JAPKA_SENDFILE=1` (the Linux default), and
+`COMPRESS=0`. Both `JAPKA_SENDFILE=0` and `COMPRESS=1` select buffered
+delivery, including for identity encoding. HTTPS streams files through
+userspace TLS on non-Linux platforms and when kTLS is unavailable. HTTP/2, HTTP/3, byte
+ranges, and encoded paths also use buffered file delivery.
+
+On a Linux host with working kTLS and `strace`, verify both TLS versions with
+`cargo build --locked` followed by `python3 checks/https_sendfile.py`. [Syscall check](../checks/https_sendfile.py)
+Benchmark representative downloads on the target host. Kernel crypto
+performance depends on hardware acceleration and the active driver.
+Use `JAPKA_SENDFILE=0` if kTLS is slower for your workload.
+
+Use `JAPKA_SENDFILE=0` when cold or remote storage could stall a network
+worker that also serves latency-sensitive requests. A sendfile call can wait
+for source pages even with a nonblocking socket.
 
 ## Static-only listener
 
@@ -30,16 +49,15 @@ that serves static files only. Requests matching a configured proxy prefix
 return HTTP 404. The listener accepts HTTP/1 and prior-knowledge HTTP/2
 and applies HTTP access rules, rate limits, and `JAPKA_HTTPS_REDIRECT`.
 
-Use `JAPKA_SENDFILE=0` when cold or remote storage could stall a network
-worker that also serves latency-sensitive requests. A sendfile call can wait
-for source pages even with a nonblocking socket. TLS, HTTP/2, HTTP/3, byte
-ranges, encoded paths and `COMPRESS=1` use buffered file delivery.
-
 For uncached files, atomic replacement updates the path for subsequent requests. A transfer
 that has already opened the file continues to read the original inode.
 Truncating an actively transferring file can close that connection before the
 response completes. Publish replacements by renaming a complete file into
 place.
+
+## Plaintext HTTP/1 request limits
+
+Japka allows 60 seconds between requests and 30 seconds to read a request head after input arrives. The direct-file and static-only listeners cap the head at 64 KiB and allow 30 seconds per request-body read. The buffered public listener caps the head at 408 KiB and has no per-read deadline for the request body.
 
 ## Windows TransmitFile
 
@@ -51,7 +69,16 @@ Japka reserves at most two direct transfers per process. Additional downloads im
 
 Set `JAPKA_ASSET_CACHE_ENTRIES=128` to retain up to 128 versioned files across requests. The default is 0 (disabled) and the maximum is 4096. Use this only when a changed asset gets a new filename. A name such as `app.8f31.js` contains a dot-delimited hexadecimal fingerprint of 4–64 digits immediately before the extension. Japka recognizes the filename convention without checking a content digest. A query string such as `app.js?v=8f31` does not version the filename.
 
-A successful ordinary GET can populate the cache on the Linux plaintext HTTP/1 listener with sendfile enabled and compression disabled. Subsequent eligible GET and HEAD requests reuse the response headers and evaluate request validators against the cached file. Files up to 64 KiB retain their bytes. Larger files retain an open descriptor for sendfile. The limit applies independently to the default root and each [configured site](routing.md#per-host-static-sites). At 128 entries, each cache can hold up to 8 MiB of inline file data, plus metadata. Each retained large asset uses one open file descriptor. Active downloads may hold descriptors or buffers after eviction.
+A successful ordinary GET can populate the cache on the Linux plaintext
+HTTP/1 listener with sendfile enabled and compression disabled.
+Subsequent eligible GET and HEAD requests reuse the response headers and
+evaluate request validators against the cached file. Files up to 64 KiB retain
+their bytes. Larger files retain an open descriptor for sendfile. The limit
+applies independently to the default root and each
+[configured site](routing.md#per-host-static-sites). At 128 entries, each cache
+can hold up to 8 MiB of inline file data, plus metadata. Each retained large
+asset uses one open file descriptor. Active downloads may hold descriptors or
+buffers after eviction.
 
 FIFO eviction and process restart discard entries. A successful configuration reload also replaces every named site cache, even if its root stays the same. The default root keeps its cache across reloads. Replacing or deleting a versioned path can leave its old contents available to cache hits. Ranges, encoded paths, and other transports use the ordinary filesystem lookup. Publish each changed asset at a new path before updating references in mutable pages such as `index.html`.
 

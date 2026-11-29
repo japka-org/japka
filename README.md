@@ -11,10 +11,18 @@ Japka is a web server, reverse proxy, and load balancer written in Rust. It can 
 - **Health checks and reloads.** Send traffic to healthy backends and update routes and certificates on Unix while existing requests finish.
 - **AI-assisted configuration.** Open the **AI agent** tab in the quickstart to copy a setup prompt. It asks your agent to validate the proposed setup and wait for approval before deployment. [Open the quickstart](https://japka.org/#quickstart)
 
+## What's new in 0.4.0
+
+- HTTP Kit serves HTTP/1.1 and runs HTTP/3 with quiche on supported platforms when the listener uses one default certificate. Named and managed certificates use Quinn for HTTP/3. [HTTPS guide](docs/edge.md)
+- Eligible large HTTPS HTTP/1.1 downloads use native sendfile on Linux 6.13 or newer with working kernel TLS and compression disabled. [Static file delivery](docs/static-io.md)
+- Proxy managers can reload per-host HTTPS redirects, HSTS, and response actions alongside routes and certificates. Route hosts now accept leading wildcards. [Per-host settings](docs/edge.md#per-host-settings-for-proxy-managers) · [Virtual hosts](docs/routing.md)
+
 ## Install with Cargo
 
+Install the [native build prerequisites](docs/deployment.md#source-build-prerequisites) first.
+
 ```sh
-cargo install japka
+cargo install --locked japka
 ```
 
 From the directory containing your **public website files**, start Japka and open <http://127.0.0.1:8080/>.

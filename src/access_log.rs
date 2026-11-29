@@ -1,14 +1,13 @@
 //! JSON access records emitted when the application produces response headers.
 use axum::http::uri::Authority;
 use axum::{
-    extract::{ConnectInfo, Request},
+    extract::Request,
     middleware::{self, Next},
     response::Response,
 };
 use std::{
     env,
     io::{self, Write},
-    net::SocketAddr,
     sync::{
         OnceLock,
         mpsc::{self, SyncSender},
@@ -84,15 +83,12 @@ pub fn flush() {
     }
 }
 
-pub fn configure(app: crate::PlainApp) -> io::Result<(crate::PlainApp, bool)> {
+pub fn configure(app: crate::PlainApp) -> io::Result<crate::PlainApp> {
     match crate::settings::var("JAPKA_ACCESS_LOG").as_deref() {
-        Err(env::VarError::NotPresent) | Ok("0") => Ok((app, false)),
+        Err(env::VarError::NotPresent) | Ok("0") => Ok(app),
         Ok("1") => {
             let _ = writer();
-            Ok((
-                app.with_middleware(|router| router.layer(middleware::from_fn(record))),
-                true,
-            ))
+            Ok(app.with_middleware(|router| router.layer(middleware::from_fn(record))))
         }
         _ => Err(io::Error::other("JAPKA_ACCESS_LOG must be 0 or 1")),
     }
@@ -105,7 +101,7 @@ async fn record(mut req: Request, next: Next) -> Response {
     let host = crate::routing::authority(&req);
     let peer = req
         .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
+        .get::<crate::PeerAddr>()
         .map(|v| v.0.ip().to_canonical());
     req.extensions_mut().insert(Enabled);
     let response = next.run(req).await;

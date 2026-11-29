@@ -122,17 +122,12 @@ def https(port, trust, expected, stack):
 
 
 async def check_http3(port, ca, label):
-    from aioquic.asyncio import connect
-    from aioquic.quic.configuration import QuicConfiguration
+    from edge import verified_h3
 
-    from edge import Client
-
-    config = QuicConfiguration(is_client=True, alpn_protocols=["h3"], server_name="localhost")
-    config.load_verify_locations(str(ca))
     async with asyncio.timeout(10):
-        async with connect(LOOPBACK, port, configuration=config, create_protocol=Client) as client:
-            headers, body = await client.request(port, "/api/quic")
-            assert (headers[b":status"], body) == (b"200", f"{label} /api/quic".encode())
+        async with verified_h3(port, ca, "localhost") as client:
+            headers, body, trailers = await client.request(port, "/api/quic")
+            assert (headers[b":status"], body, trailers) == (b"200", f"{label} /api/quic".encode(), {})
 
 
 def check_generation(http_port, tls_port, trust, certificate, origin, stack, quic_ca):

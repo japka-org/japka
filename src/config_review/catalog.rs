@@ -102,7 +102,7 @@ pub(super) const ENVIRONMENT: &[(&str, &str, &str, &str)] = &[
         "JAPKA_SENDFILE",
         "0 or 1",
         "1 on Linux and Windows, 0 elsewhere",
-        "Enable eligible direct plaintext file transfers.",
+        "Enable eligible direct file transfers, including HTTPS HTTP/1.1 on Linux with kTLS.",
     ),
     (
         "JAPKA_STATIC_CHUNK_KIB",

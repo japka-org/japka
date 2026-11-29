@@ -146,6 +146,7 @@ async function makeBrandAssets() {
 }
 
 export async function prepareSite() {
+  await rm(assets, { recursive: true, force: true });
   await Promise.all([
     mkdir(markdown, { recursive: true }),
     mkdir(collection, { recursive: true }),

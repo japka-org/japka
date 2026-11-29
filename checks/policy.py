@@ -1,6 +1,7 @@
 """Exercise HTTP policy behavior over real sockets. Run after cargo build --locked."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,12 +9,12 @@ import os
 from pathlib import Path
 import socket
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 
 from routing import JAPKA, launch
 
-POLICY = {"ALLOW_IPS", "DENY_IPS", "RATE_LIMIT", "COMPRESS", "CACHE_TTL"}
+POLICY = {"ALLOW_IPS", "DENY_IPS", "RATE_LIMIT", "COMPRESS", "CACHE_TTL", "CACHE_COALESCE"}
 PLAIN = b"compressible body\n" * 256
 
 
@@ -22,7 +23,13 @@ class Backend(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.calls[self.path] += 1
-        body = f"{self.calls[self.path]}:".encode() + PLAIN
+        attempt = self.calls[self.path]
+        body = f"{attempt}:".encode() + PLAIN
+        hold = getattr(self.server, "held_gets", {}).get((self.path, attempt))
+        if self.command == "GET" and hold:
+            started, release = hold
+            started.set()
+            assert release.wait(8), "timed out waiting to release GET"
         if self.path == "/api/oversized":
             body *= 30
         self.send_response(200)
@@ -113,6 +120,39 @@ def cache_checks(root, backend):
         assert status == 200 and headers["age"] == "0" and compressed == hit
 
 
+def inflight_cache_checks(root, backend):
+    for mode in ("0", "1"):
+        with running(root, backend, CACHE_TTL="30", CACHE_COALESCE=mode) as port, ThreadPoolExecutor(2) as clients:
+            for same_target in (False, True):
+                path = f"/api/item?mode={mode}&same={int(same_target)}"
+                first_started, release_first = Event(), Event()
+                next_started, release_next = Event(), Event()
+                backend.held_gets = {(path, 1): (first_started, release_first)}
+                if same_target:
+                    backend.held_gets[path, 2] = next_started, release_next
+                first = clients.submit(request, port, path)
+                try:
+                    assert first_started.wait(3), "first GET did not reach the origin"
+                    # Preserve the query while using an alternate spelling of the same path.
+                    write = path.replace("/item?", "/./item?") if same_target else path + "&other"
+                    assert request(port, write, method="POST")[0] == 200
+                    if same_target:
+                        replacement = clients.submit(request, port, path)
+                        assert next_started.wait(3), "replacement GET did not reach the origin"
+                    release_first.set()
+                    old = first.result()[2]
+                finally:
+                    release_first.set()
+                    release_next.set()
+                expected = replacement.result()[2] if same_target else old
+                assert not same_target or expected != old
+                status, headers, cached = request(port, path)
+                assert status == 200 and "age" in headers, (mode, path, headers)
+                assert cached == expected
+                assert backend.RequestHandlerClass.calls[path] == (2 if same_target else 1)
+    backend.held_gets = {}
+
+
 def access_checks(root, backend):
     # Exercise two peer identities using only the standard loopback addresses.
     with socket.socket(socket.AF_INET6) as listener:
@@ -145,6 +185,7 @@ def main():
             root = Path(directory)
             (root / "index.html").write_bytes(PLAIN)
             cache_checks(root, backend)
+            inflight_cache_checks(root, backend)
             access_checks(root, backend)
     finally:
         backend.shutdown()

@@ -1,9 +1,14 @@
 //! Outbound HTTP transport and optional health probes.
 mod fixed;
 use super::*;
-use axum::http::uri::Scheme;
+use axum::{
+    body::HttpBody,
+    http::{Method, uri::Scheme},
+};
+use futures_util::future::Either;
 use hyper_rustls::{ConfigBuilderExt, HttpsConnector, HttpsConnectorBuilder};
 use std::sync::atomic::AtomicBool;
+use tokio::time::{Instant, timeout_at};
 use tokio_rustls::rustls::{
     self, RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
@@ -45,8 +50,10 @@ impl Endpoint {
 }
 
 pub enum RequestError {
+    InvalidUri,
     Connect,
     Exchange,
+    Timeout,
 }
 
 impl From<hyper_util::client::legacy::Error> for RequestError {
@@ -174,15 +181,36 @@ impl Transport {
         Ok(Self::Secure(builder.build(connector)))
     }
 
-    pub fn fixed(&self) -> Option<&fixed::Fixed> {
-        if let Self::Plain(_, fixed) = self {
-            fixed.as_ref()
+    pub async fn send(
+        &self,
+        peer: &Endpoint,
+        mut req: Request,
+        upgrade: bool,
+        deadline: Instant,
+    ) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
+        req.headers_mut().insert(header::HOST, peer.host_header());
+        let send = if let Self::Plain(_, Some(fixed)) = self
+            && !upgrade
+            && req.method() == Method::GET
+            && req.uri().scheme().is_none()
+            && req.uri().authority().is_none()
+            && req.uri().path().starts_with('/')
+            && req.body().is_end_stream()
+        {
+            Either::Left(fixed.request(req))
         } else {
-            None
-        }
+            let mut parts = std::mem::take(req.uri_mut()).into_parts();
+            parts.scheme = Some(peer.scheme.clone());
+            parts.authority = Some(peer.authority.clone());
+            *req.uri_mut() = Uri::from_parts(parts).map_err(|_| RequestError::InvalidUri)?;
+            Either::Right(self.request_general(req))
+        };
+        timeout_at(deadline, send)
+            .await
+            .map_err(|_| RequestError::Timeout)?
     }
 
-    pub async fn request(
+    async fn request_general(
         &self,
         req: Request,
     ) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
@@ -227,7 +255,7 @@ impl Health {
                                 .body(Body::empty())
                                 .unwrap();
                             pool.client
-                                .request(req)
+                                .request_general(req)
                                 .await
                                 .is_ok_and(|r| r.status().is_success())
                         } else {
@@ -289,6 +317,53 @@ impl Pool {
             Some((i, Some(Lease(self.clone(), i))))
         } else {
             eligible.next().map(|i| (i, None))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn send_rejects_a_target_without_a_path_before_sending() {
+        let peer = Endpoint::parse("127.0.0.1:80").unwrap();
+        let transport = Transport::new(std::slice::from_ref(&peer), true).unwrap();
+        let req = Request::builder()
+            .uri("incoming.example:80")
+            .body(Body::empty())
+            .unwrap();
+
+        let result = transport.send(&peer, req, false, Instant::now()).await;
+        assert!(matches!(result, Err(RequestError::InvalidUri)));
+    }
+
+    #[tokio::test]
+    async fn send_observes_the_supplied_deadline_on_both_paths() {
+        for fixed in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let peer = Endpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
+            let transport = Transport::new(std::slice::from_ref(&peer), fixed).unwrap();
+            let req = Request::builder()
+                .uri("/item?x=1&x=2")
+                .body(Body::empty())
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+
+            let (result, _stream) = timeout_at(deadline + Duration::from_secs(1), async {
+                tokio::join!(transport.send(&peer, req, false, deadline), async {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    stream.read_u8().await.unwrap();
+                    // Stall after the request arrives and keep the socket open through the deadline.
+                    tokio::time::pause();
+                    stream
+                })
+            })
+            .await
+            .expect("send should finish by the supplied deadline");
+            assert!(matches!(result, Err(RequestError::Timeout)));
+            tokio::time::resume();
         }
     }
 }

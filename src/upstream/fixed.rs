@@ -116,7 +116,7 @@ impl Fixed {
         }
     }
 
-    pub(crate) async fn request(
+    pub(super) async fn request(
         &self,
         mut req: Request,
     ) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {

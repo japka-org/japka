@@ -196,28 +196,11 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
     let mut req = Request::from_parts(parts, body);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let result = loop {
-        let peer = &pool.servers[index];
-        req.headers_mut().insert(header::HOST, peer.host_header());
-        let result = if let Some(fixed) = pool.client.fixed()
-            && handshake.is_none()
-            && req.method() == axum::http::Method::GET
-            && req.uri().scheme().is_none()
-            && req.uri().authority().is_none()
-            && req.uri().path().starts_with('/')
-            && axum::body::HttpBody::is_end_stream(req.body())
-        {
-            tokio::time::timeout_at(deadline, fixed.request(req)).await
-        } else {
-            let mut parts = std::mem::take(req.uri_mut()).into_parts();
-            parts.scheme = Some(peer.scheme.clone());
-            parts.authority = Some(peer.authority.clone());
-            let Ok(uri) = Uri::from_parts(parts) else {
-                return error_page(StatusCode::BAD_REQUEST);
-            };
-            *req.uri_mut() = uri;
-            tokio::time::timeout_at(deadline, pool.client.request(req)).await
-        };
-        if matches!(&result, Ok(Err(upstream::RequestError::Connect)))
+        let result = pool
+            .client
+            .send(&pool.servers[index], req, handshake.is_some(), deadline)
+            .await;
+        if matches!(&result, Err(upstream::RequestError::Connect))
             && let Some(next_request) = retry.take()
             && let Some((next_index, next_lease)) = pool.select(Some(index))
         {
@@ -229,10 +212,10 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
         break result;
     };
     let mut response = match result {
-        Ok(Ok(response)) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
+        Ok(response) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
             websocket::switch_protocols(response, handshake, lease)
         }
-        Ok(Ok(mut response)) => {
+        Ok(mut response) => {
             strip_hop_headers(response.headers_mut());
             if matches!(
                 response.status(),
@@ -253,8 +236,11 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
             };
             pool.policy.cache_response(cache_key, response).await
         }
-        Ok(Err(_)) => error_page(StatusCode::BAD_GATEWAY),
-        Err(_) => error_page(StatusCode::GATEWAY_TIMEOUT),
+        Err(upstream::RequestError::InvalidUri) => return error_page(StatusCode::BAD_REQUEST),
+        Err(upstream::RequestError::Connect | upstream::RequestError::Exchange) => {
+            error_page(StatusCode::BAD_GATEWAY)
+        }
+        Err(upstream::RequestError::Timeout) => error_page(StatusCode::GATEWAY_TIMEOUT),
     };
     if logging {
         response

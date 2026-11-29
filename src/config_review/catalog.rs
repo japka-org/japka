@@ -63,12 +63,6 @@ pub(super) const ENVIRONMENT: &[(&str, &str, &str, &str)] = &[
         "Read sites, routes, proxy settings and TLS references from this file. Unix reloads reread the same path.",
     ),
     (
-        "JAPKA_FIXED_UPSTREAM",
-        "0 or 1",
-        "0",
-        "Use the fixed single-peer plaintext GET optimization.",
-    ),
-    (
         "JAPKA_HEALTH_INTERVAL_SECS",
         "u32 seconds",
         "0",

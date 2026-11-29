@@ -4,15 +4,8 @@ mod kernel_tls;
 
 use axum::{
     Router,
-    body::{Body, Bytes, HttpBody},
-    http::{
-        Method, Request, Response, StatusCode,
-        header::{ALT_SVC, CONTENT_LENGTH},
-    },
+    http::{HeaderValue, Request, StatusCode, header::ALT_SVC},
 };
-use bytes::Buf;
-use futures_util::FutureExt;
-use http_body_util::{BodyExt, StreamBody};
 use http_kit_io::{FromStd, Listener, Split, poll::CopyingPoll, tokio::Tokio};
 use http_kit_tls::{Mode, TlsAcceptor, rustls};
 use hyper_util::{
@@ -23,18 +16,16 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     fs, io,
-    net::SocketAddr,
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::net::TcpListener;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
-use tower::{ServiceBuilder, ServiceExt};
+use tower::ServiceBuilder;
 
 pub(crate) const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_H2_STREAMS: u32 = 256;
-const MAX_H3_HEADER_BYTES: u64 = 64 * 1024;
 const KERNEL_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 pub(crate) fn h2_builder() -> hyper::server::conn::http2::Builder<TokioExecutor> {
@@ -53,7 +44,6 @@ tokio::task_local! {
 
 pub struct Credentials {
     tcp: Arc<rustls::ServerConfig>,
-    quic: Arc<quinn::ServerConfig>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     kit: Option<h3_kit::Identity>,
     pub named_hosts: Arc<HashSet<String>>,
@@ -184,14 +174,9 @@ pub fn credentials(
         named,
         wildcards,
     }));
-    config.alpn_protocols = vec![b"h3".to_vec()];
-    let quic = quinn::crypto::rustls::QuicServerConfig::try_from(config.clone())
-        .map_err(io::Error::other)?;
-    let quic = Arc::new(quinn::ServerConfig::with_crypto(Arc::new(quic)));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Credentials {
         tcp: Arc::new(config),
-        quic,
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         kit,
         named_hosts: Arc::new(names),
@@ -271,23 +256,34 @@ pub async fn serve(
     let mut updates = live.clone();
     let mut generation = tls();
     let mut tcp_acceptor = acceptors(&generation);
-    let h3 = H3Endpoint::bind(local, &generation)?;
-    let alt = format!("h3=\":{}\"", local.port())
-        .parse::<axum::http::HeaderValue>()
-        .map_err(io::Error::other)?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let (h3, advertises_h3) = h3_kit::Endpoint::new(local, live.clone());
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let advertises_h3 = || false;
+    let alt =
+        HeaderValue::from_str(&format!("h3=\":{}\"", local.port())).map_err(io::Error::other)?;
     let app = app.layer(axum::Extension(crate::policy::SecureTransport));
     let app = app.layer(axum::middleware::map_response(
         move |mut res: axum::response::Response| {
-            res.headers_mut().insert(ALT_SVC, alt.clone());
+            let headers = res.headers_mut();
+            if advertises_h3() {
+                headers.insert(ALT_SVC, alt.clone());
+            } else {
+                headers.remove(ALT_SVC);
+            }
             async move { res }
         },
     ));
     let mut tcp_workers = crate::plain::ConnectionWorkers::new(|(stream, peer, tls, app)| {
         tokio::task::spawn_local(serve_tcp(stream, peer, tls, app));
     })?;
-    let h3 = h3.serve(app.clone(), live.clone());
+    let h3 = async {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        h3.serve(app.clone(), live.clone()).await;
+        std::future::pending::<()>().await
+    };
     tokio::pin!(h3);
-    eprintln!("Japka listening on https://{local} (HTTP/1.1, HTTP/2 and HTTP/3)");
+    eprintln!("Japka listening on https://{local} (HTTP/1.1 and HTTP/2)");
     loop {
         tokio::select! {
             Ok(()) = updates.changed(), if cfg!(unix) => {
@@ -297,7 +293,7 @@ pub async fn serve(
                     generation = latest;
                 }
             }
-            result = &mut h3 => return result,
+            () = &mut h3 => unreachable!("HTTP/3 supervisor terminated"),
             incoming = tcp.accept() => {
                 let (stream, peer) = match incoming {
                     Ok(accepted) => accepted,
@@ -314,67 +310,6 @@ pub async fn serve(
                     generation = latest;
                 }
                 tcp_workers.dispatch((stream, peer, tcp_acceptor.clone(), app.clone()))?;
-            }
-        }
-    }
-}
-
-enum H3Endpoint {
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    Kit(Box<h3_kit::Endpoint>),
-    Quinn(quinn::Endpoint),
-}
-
-impl H3Endpoint {
-    fn bind(local: SocketAddr, generation: &Credentials) -> io::Result<Self> {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        match h3_kit::Endpoint::bind(local, generation) {
-            Ok(Some(endpoint)) => return Ok(Self::Kit(Box::new(endpoint))),
-            Ok(None) => {}
-            Err(error) => eprintln!("Japka could not initialize quiche: {error}"),
-        }
-        quinn::Endpoint::server((*generation.quic).clone(), local).map(Self::Quinn)
-    }
-
-    async fn serve(self, app: Router, live: crate::reload::Live) -> io::Result<()> {
-        match self {
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Self::Kit(endpoint) => endpoint.serve(app, live).await,
-            Self::Quinn(endpoint) => serve_h3_quinn(endpoint, app, live).await,
-        }
-    }
-}
-
-async fn serve_h3_quinn(
-    endpoint: quinn::Endpoint,
-    app: Router,
-    mut live: crate::reload::Live,
-) -> io::Result<()> {
-    let update_endpoint = |live: &crate::reload::Live| {
-        if let Some(tls) = &live.borrow().tls {
-            endpoint.set_server_config(Some((*tls.quic).clone()));
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            if let Some(kit) = &tls.kit {
-                kit.discard_pem();
-            }
-        }
-    };
-    update_endpoint(&live);
-    eprintln!("Japka HTTP/3 backend: Quinn");
-    loop {
-        tokio::task::consume_budget().await;
-        tokio::select! {
-            // Quinn also consults this configuration when handling Initial packets.
-            Ok(()) = live.changed(), if cfg!(unix) => update_endpoint(&live),
-            incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { return Err(io::Error::other("QUIC endpoint closed")); };
-                let config = live.borrow().tls.as_ref().expect("TLS listener always has credentials").quic.clone();
-                let Ok(connecting) = incoming.accept_with(config) else { continue };
-                let app = app.clone();
-                tokio::spawn(async move {
-                    let Ok(conn) = connecting.await else {return};
-                    if let Err(error) = serve_h3(conn, app).await { eprintln!("HTTP/3 connection: {error}"); }
-                });
             }
         }
     }
@@ -465,36 +400,6 @@ async fn serve_tcp(
     }
 }
 
-async fn serve_h3(conn: quinn::Connection, app: Router) -> Result<(), h3::error::ConnectionError> {
-    let sni = conn
-        .handshake_data()
-        .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
-        .and_then(|data| data.server_name)
-        .map(|name| name.to_ascii_lowercase());
-    let mut server = h3::server::builder()
-        .max_field_section_size(MAX_H3_HEADER_BYTES)
-        .build(h3_quinn::Connection::new(conn.clone()))
-        .await?;
-    while let Some(resolver) = server.accept().await? {
-        // Read remote_address() per request so QUIC connection migration cannot
-        // bypass ALLOW_IPS, DENY_IPS, RATE_LIMIT, or accurate access logging.
-        let peer = conn.remote_address();
-        let app = app.clone();
-        let sni = NegotiatedSni(sni.clone());
-        tokio::spawn(async move {
-            let Ok((mut request, stream)) = resolver.resolve_request().await else {
-                return;
-            };
-            request.extensions_mut().insert(crate::PeerAddr(peer));
-            request.extensions_mut().insert(sni);
-            if let Err(error) = h3_request(request, stream, app).await {
-                eprintln!("HTTP/3 stream: {error}");
-            }
-        });
-    }
-    Ok(())
-}
-
 // Axum infers a zero content length from empty bodies. On a 304 that
 // field would describe the selected representation, and on a 204 it is forbidden.
 pub(crate) fn normalize_headers(mut res: axum::response::Response) -> axum::response::Response {
@@ -506,113 +411,4 @@ pub(crate) fn normalize_headers(mut res: axum::response::Response) -> axum::resp
         res.headers_mut().remove(CONTENT_LENGTH);
     }
     res
-}
-
-struct RequestBody(h3::server::RequestStream<h3_quinn::RecvStream, Bytes>);
-
-impl Drop for RequestBody {
-    fn drop(&mut self) {
-        // A handler can answer without polling its request body. Tell the
-        // client the upload is no longer needed using HTTP/3's success code.
-        self.0.stop_sending(h3::error::Code::H3_NO_ERROR);
-    }
-}
-
-async fn h3_request(
-    request: Request<()>,
-    stream: h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
-    app: Router,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let (mut send, recv) = stream.split();
-    let mut recv = RequestBody(recv);
-    let request_body = if request
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        == Some("0")
-    {
-        Body::empty()
-    } else {
-        // Non-blocking poll detects bodyless GET/HEAD requests that already
-        // closed the receive stream (FIN on HEADERS), enabling proxy caching
-        // and failover without stalling uploads.
-        let first = recv.0.recv_data().now_or_never();
-        match first {
-            Some(Ok(None)) => Body::empty(),
-            first => {
-                let frames = async_stream::try_stream! {
-                    let mut recv = recv;
-                    if let Some(mut data) = first.transpose()?.flatten() {
-                        yield hyper::body::Frame::data(data.copy_to_bytes(data.remaining()));
-                    }
-                    while let Some(mut data) = recv.0.recv_data().await? {
-                        yield hyper::body::Frame::data(data.copy_to_bytes(data.remaining()));
-                    }
-                    if let Some(trailers) = recv.0.recv_trailers().await? {
-                        yield hyper::body::Frame::trailers(trailers);
-                    }
-                };
-                fn body<S>(frames: S) -> Body
-                where
-                    S: futures_util::Stream<
-                            Item = Result<hyper::body::Frame<Bytes>, h3::error::StreamError>,
-                        > + Send
-                        + 'static,
-                {
-                    Body::new(StreamBody::new(frames))
-                }
-                body(frames)
-            }
-        }
-    };
-    let is_head = request.method() == Method::HEAD;
-    let response = app.oneshot(request.map(|_| request_body)).await?;
-    let (response, bodyless_status) = h3_response_head(response, is_head);
-    let (parts, mut body) = response.into_parts();
-    send.send_response(Response::from_parts(parts, ())).await?;
-    if is_head || bodyless_status {
-        send.finish().await?;
-        return Ok(());
-    }
-    while let Some(frame) = body.frame().await {
-        let frame = frame.inspect_err(|_| {
-            send.stop_stream(h3::error::Code::H3_INTERNAL_ERROR);
-        })?;
-        match frame.into_data() {
-            Ok(data) => send.send_data(data).await?,
-            Err(frame) => {
-                if let Ok(trailers) = frame.into_trailers() {
-                    send.send_trailers(trailers).await?;
-                    break;
-                }
-            }
-        }
-    }
-    send.finish().await?;
-    Ok(())
-}
-
-fn h3_response_head(
-    response: axum::response::Response,
-    is_head: bool,
-) -> (axum::response::Response, bool) {
-    let mut response = normalize_headers(response);
-    if !response.headers().contains_key(axum::http::header::DATE) {
-        let date = httpdate::fmt_http_date(std::time::SystemTime::now());
-        response.headers_mut().insert(
-            axum::http::header::DATE,
-            date.parse().expect("valid HTTP date"),
-        );
-    }
-    let status = response.status();
-    let bodyless_status = status.is_informational()
-        || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED);
-    if is_head
-        && !bodyless_status
-        && !response.headers().contains_key(CONTENT_LENGTH)
-        && let Some(length) = response.body().size_hint().exact()
-    {
-        response.headers_mut().insert(CONTENT_LENGTH, length.into());
-    }
-    (response, bodyless_status)
 }

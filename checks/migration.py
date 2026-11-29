@@ -59,7 +59,11 @@ server {{
         env = dict(os.environ, DOCUMENT_ROOT=tmp, JAPKA_CONFIG=str(path), **candidate["environment"])
         assert run(["config", "test"], 0, env=env)["status"] == "valid"
         assert run(["config", "test"], 1, env=dict(env, JAPKA_STREAM_BALANCE="bad"))["status"] == "invalid"
-        assert run(["config", "test"], 1, env=dict(env, JAPKA_FIXED_UPSTREAM="bad"))["status"] == "invalid"
+        removed = {"JAPKA_FIXED_UPSTREAM": "bad", "RILL_FIXED_UPSTREAM": "bad"}
+        assert run(["config", "test"], 0, env=dict(env, **removed))["status"] == "valid"
+        catalog = run(["config", "list", "--json"], 0, env=env)
+        for entry in catalog["environment"]:
+            assert entry["name"] not in removed and entry["alias"] not in removed
         legacy = dict(env, RILL_CONFIG=str(path))
         del legacy["JAPKA_CONFIG"]
         assert run(["config", "test"], 0, env=legacy)["status"] == "valid"

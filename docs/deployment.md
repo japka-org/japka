@@ -108,7 +108,7 @@ Run `japka config test` with the same working directory, environment, and files 
 ## Other deployment options
 
 - **Prebuilt binaries.** The release archives include the executable and sample site. Extract the archive and start Japka from the directory containing `public/`. [Release downloads](https://github.com/japka-org/japka/releases/latest)
-- **TLS and additional ports.** HTTPS uses TCP. HTTP/3 also needs UDP on the TLS port. For TCP or UDP forwarding, expose each listener’s port and protocol on the Service. [HTTPS and HTTP/3 on Kubernetes](edge.md#kubernetes-tls-and-http3) · [TCP and UDP forwarding](streams.md#kubernetes)
+- **TLS and additional ports.** HTTPS uses TCP. For HTTP/3 with a single default certificate, also expose UDP on the TLS port. For TCP or UDP forwarding, expose each listener’s port and protocol on the Service. [HTTPS and HTTP/3 on Kubernetes](edge.md#kubernetes-tls-and-http3) · [TCP and UDP forwarding](streams.md#kubernetes)
 
 ### Build from source
 

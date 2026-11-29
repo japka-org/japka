@@ -57,7 +57,6 @@ struct Source {
     chunk: usize,
     secure: bool,
     check: bool,
-    fixed_upstream: bool,
 }
 
 impl Source {
@@ -144,13 +143,7 @@ impl Source {
         // Each generation owns its cache, including fills still running on retired routes.
         let policies = policy::Policies::from_env()?;
         let proxy = file.proxy.resolve()?;
-        let routes = routing::load(
-            definitions,
-            &policies,
-            &proxy,
-            !self.check,
-            self.fixed_upstream,
-        )?;
+        let routes = routing::load(definitions, &policies, &proxy, !self.check)?;
         let jpm_hosts = crate::jpm::validate_hosts(file.jpm_hosts)?;
         for host in &jpm_hosts {
             if host.tls
@@ -198,11 +191,7 @@ impl Source {
     }
 }
 
-pub fn start(
-    chunk: usize,
-    mode: crate::Mode<'_>,
-    fixed_upstream: bool,
-) -> io::Result<(Live, Option<String>)> {
+pub fn start(chunk: usize, mode: crate::Mode<'_>) -> io::Result<(Live, Option<String>)> {
     let address = env::var_os("TLS_LISTEN")
         .map(|s| {
             s.into_string()
@@ -215,7 +204,6 @@ pub fn start(
         path,
         chunk,
         check,
-        fixed_upstream,
         secure: address.is_some(),
     });
     if check {

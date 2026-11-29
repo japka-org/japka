@@ -7,17 +7,21 @@ Japka is a web server, reverse proxy, and load balancer written in Rust. It can 
 
 [Project website](https://japka.org/) · [Operator guides](https://japka.org/docs/)
 
-- **Routing and protocols.** Route by hostname and path, serve HTTPS over HTTP/2 or HTTP/3, and proxy WebSocket connections.
+- **Routing and protocols.** Route by hostname and path, serve HTTPS over HTTP/1.1 and HTTP/2 with optional HTTP/3, and proxy WebSocket connections.
 - **Health checks and reloads.** Send traffic to healthy backends and update routes and certificates on Unix while existing requests finish.
 - **AI-assisted configuration.** Open the **AI agent** tab in the quickstart to copy a setup prompt. It asks your agent to validate the proposed setup and wait for approval before deployment. [Open the quickstart](https://japka.org/#quickstart)
 
-## What's new in 0.4.1
+## What's new in 0.5.0
+
+- HTTP Kit serves HTTP/1.1 and uses quiche for HTTP/3 with a single default certificate on Linux, macOS and Windows. HTTPS with named or managed certificates uses HTTP/2 and HTTP/1.1. [HTTPS guide](docs/edge.md)
+- The pooled HTTP(S) client handles all HTTP upstreams. [Upgrading from 0.4.x](docs/migration.md#upgrading-from-japka-04x)
+
+### Changes introduced in 0.4.1
 
 Japka uses buffered HTTPS file delivery on Linux when it cannot identify an accelerated kernel AES-GCM driver. HTTP/1.1 watches for disconnects on proxy requests, including on plaintext listeners with direct file delivery. [Static file delivery](docs/static-io.md) · [Connection handling](docs/routing.md#http11-client-disconnects)
 
 ### Changes introduced in 0.4.0
 
-- HTTP Kit serves HTTP/1.1 and runs HTTP/3 with quiche on supported platforms when the listener uses one default certificate. Named and managed certificates use Quinn for HTTP/3. [HTTPS guide](docs/edge.md)
 - Eligible large HTTPS HTTP/1.1 downloads use native sendfile on Linux 6.13 or newer with eligible kernel TLS and compression disabled. [Static file delivery](docs/static-io.md)
 - Proxy managers can reload per-host HTTPS redirects, HSTS, and response actions alongside routes and certificates. Route hosts now accept leading wildcards. [Per-host settings](docs/edge.md#per-host-settings-for-proxy-managers) · [Virtual hosts](docs/routing.md)
 

@@ -182,7 +182,7 @@ def main():
         try:
             env = clean_env(DOCUMENT_ROOT=directory, UPSTREAMS=f"127.0.0.1:{origin.server_port}",
                             TOKIO_WORKER_THREADS="2")
-            with launch([JAPKA], dict(env, JAPKA_SENDFILE="0", JAPKA_FIXED_UPSTREAM="1")) as port:
+            with launch([JAPKA], dict(env, JAPKA_SENDFILE="0")) as port:
                 check_http1(port, False)
                 for method in ("POST", "GET"):
                     for phase in ("head", "body"):
@@ -192,14 +192,12 @@ def main():
                 check_cancellation(port, origin, "POST", "upload")
                 for phase in ("upload", "chunked-upload"):
                     check_cancellation(port, origin, "POST", phase, reset=False)
-            with launch([JAPKA], dict(env, JAPKA_SENDFILE="1", COMPRESS="1",
-                                      JAPKA_FIXED_UPSTREAM="0", ALLOW_IPS="127.0.0.1")) as port:
+            with launch([JAPKA], dict(env, JAPKA_SENDFILE="1", COMPRESS="1", ALLOW_IPS="127.0.0.1")) as port:
                 check_http1(port, True)
                 check_h2c(port)
                 check_cancellation(port, origin, "GET", "head")
-            # Compression disables file regions even when sendfile is enabled.
-            with launch([JAPKA], dict(env, JAPKA_SENDFILE="1", COMPRESS="0",
-                                      JAPKA_FIXED_UPSTREAM="0")) as port:
+            # Disabling compression allows the listener to use file regions.
+            with launch([JAPKA], dict(env, JAPKA_SENDFILE="1", COMPRESS="0")) as port:
                 for method in ("GET", "POST"):
                     for phase in ("head", "body"):
                         check_cancellation(port, origin, method, phase)

@@ -15,20 +15,6 @@ The table shows medians from three Goose runs per environment with 64 concurrent
 | Static 256 KiB | 22,115 | 3.472 | 13,974 | 5.536 |
 | Proxy 256 KiB | 14,430 | 5.792 | 10,912 | 7.136 |
 
-## Fixed-upstream comparison
-
-In a native 4 KiB HTTP/1.1 proxy benchmark on an M4 Mac mini, Japka served **86,782 requests/s** with its fixed upstream pool at **0.845 ms** p95. NGINX served **90,187 requests/s** in the same setup, putting Japka at **96.2%** of its throughput.
-
-| Frontend | Median req/s | Median p95 (ms) |
-| --- | ---: | ---: |
-| Japka, default upstream client | 81,206 | 0.904 |
-| Japka, fixed upstream pool | 86,782 | 0.845 |
-| NGINX 1.31.10 | 90,187 | 0.775 |
-
-Set `JAPKA_FIXED_UPSTREAM=1` at startup for eligible GET routes backed by a single plaintext IP address and port. [Fixed upstream connections](routing.md#fixed-upstream-connections)
-
-The test used macOS 27.2.1, one network worker per frontend, and a shared loopback origin. A two-thread wrk client opened 64 persistent connections. Each sample used two seconds of warm-up and five measured seconds. The table reports medians across five rounds with rotated frontend order. The three configurations shown validated 6,623,306 measured responses against the expected HTTP 200 status and fixture bytes. [Raw samples](performance-pr5-fixed.csv)
-
 ## Run the end-to-end suite
 
 The standalone Goose client in `perf/` runs each of the four workloads separately. It uses HTTP/1.1 keep-alive, reads every body, and verifies HTTP 200 and every fixture byte. Each transaction covers one complete response, including validation. A bad status, wrong protocol, truncated transfer, or changed byte fails the run. Japka’s published Cargo package has no load-test dependencies. [Goose client](../perf/src/main.rs) · [Suite launcher](../perf/run.py)

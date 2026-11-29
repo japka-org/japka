@@ -1,8 +1,8 @@
 # Graceful configuration reloads
 
-On Unix, send SIGHUP to replace HTTP routes and per-host static roots and rotate the certificates used by the existing HTTPS and HTTP/3 listeners. Japka keeps its listening sockets open. New requests on existing keep-alive connections use the current routes. A route-only reload lets requests already routed, active downloads, and established WebSocket tunnels continue with their original routes. A client sees a rotated certificate on a new full TLS handshake.
+On Unix, send SIGHUP to replace HTTP routes and per-host static roots and rotate the HTTPS certificates. Japka keeps the TCP listeners open. New requests on existing keep-alive connections use the current routes. A route-only reload lets requests already routed, active downloads, and established WebSocket tunnels continue with their original routes. A client sees a rotated certificate on a new full TLS handshake.
 
-When HTTP Kit serves HTTP/3, changing its certificate or adding named certificates drains the current QUIC connections for up to five seconds. New HTTP/3 handshakes resume on the same UDP socket after the drain. Clients with unfinished requests may need to reconnect. If named certificates require a switch to Quinn, that listener keeps Quinn until the next process start.
+Changing the default HTTP/3 certificate drains current QUIC connections for up to five seconds before new handshakes resume on the same UDP socket. Clients with unfinished requests may need to reconnect. Adding named certificates removes the HTTP/3 advertisement on new and existing HTTPS connections and releases the UDP port after the drain. Returning to a single default certificate lets Japka bind the UDP port and advertise HTTP/3 again. If the UDP port is occupied, TCP HTTPS stays available and Japka retries HTTP/3 on the next successful reload. [HTTPS and HTTP/3](edge.md)
 
 ## Start with a configuration file
 

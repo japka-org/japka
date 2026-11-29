@@ -30,7 +30,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Validate release tag matches Cargo.toml
@@ -61,7 +61,7 @@ jobs:
           digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")
           echo "$IMAGE@$digest" > "$RUNNER_TEMP/digests/$ARCH.txt"
       - name: Upload image digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: japka-image-digest-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/${{ matrix.arch }}.txt
@@ -76,7 +76,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Download image digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: japka-image-digest-*
           path: ${{ runner.temp }}/digests

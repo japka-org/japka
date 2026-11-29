@@ -17,7 +17,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Update stable Rust toolchain
@@ -27,7 +27,7 @@ jobs:
       - name: Package and preflight macOS ARM64 release
         run: ./deploy/package-macos.sh arm64 "$RUNNER_TEMP/dist"
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: japka-release-macos-arm64
           path: ${{ runner.temp }}/dist/*
@@ -41,7 +41,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install HTTP/3 build dependencies
@@ -83,7 +83,7 @@ jobs:
           fi
           rm -r "$stage"
           (cd dist && for file in *; do sha256sum "$file" > "$file.sha256"; done)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: japka-release-${{ runner.os }}
           path: dist/*
@@ -100,7 +100,7 @@ jobs:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: japka-release-*
           path: ${{ runner.temp }}/dist

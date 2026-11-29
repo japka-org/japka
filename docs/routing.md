@@ -54,7 +54,7 @@ Set `"failover":true` on an individual route in `JAPKA_ROUTES` or the reload fil
 
 When establishing the upstream connection fails for a GET or HEAD whose body is already known to be empty, Japka can try one different eligible peer. Both attempts share the 60-second header deadline and use the configured balancing policy. Requests with bodies, writes and WebSocket upgrades get one attempt. A backend HTTP response, a timeout or an error after connection establishment does not trigger failover. The access log identifies the last attempted peer.
 
-Each eligible pool reserves 48 idle connections for these GETs and 16 for other traffic. Idle connections expire after 90 seconds. If an idle socket closes, Japka can reconnect once when the HTTP client confirms the request was never sent. If the backend receives the request and disconnects before sending response headers, the client receives a gateway error. A reload gives the new route its own pool.
+Each route’s HTTP client keeps up to 64 idle connections per upstream scheme and authority, shared across request methods. Idle connections expire after 90 seconds. If a reused connection closes before the request is sent, the HTTP client can retry it. If the backend receives the request and disconnects before sending response headers, Japka returns a gateway error. An accepted reload gives the new route its own pool.
 
 ## WebSockets
 

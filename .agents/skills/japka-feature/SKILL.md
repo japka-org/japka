@@ -9,6 +9,8 @@ Find the closest existing check in the [feature CI workflow](../../../.github/wo
 
 - For proxy changes, assert both the client response and what reached the upstream. For overlapping requests, coordinate their order with bounded events.
 - For reload changes, keep traffic active during publication and verify that a rejected candidate leaves the working configuration in service.
-- Reuse the loopback fixtures in `checks/`, temporary directories and dynamically assigned ports. Build with `cargo build --locked` and run the selected check with the arguments used in CI.
+- Reuse the loopback fixtures in `checks/`, temporary directories and dynamically assigned ports. Build with `cargo build --locked` and run the selected check with the arguments used in CI. For Linux HTTPS sendfile, the [native kTLS check](../../../docs/static-io.md#linux-sendfile) verifies the syscall on an eligible host.
 
 Update the owning guide when behavior changes. Include a runnable example for a new operator action. For JSON configuration changes, verify the published schema and CLI output with `python3 checks/config_review.py`.
+
+For published guide edits, run `npm ci` in `website/` if dependencies are missing, then `npm run build && npm run check:links` there to verify the rendered pages and links.

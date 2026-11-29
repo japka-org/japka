@@ -26,7 +26,9 @@ The cache retains up to 256 entries, evicting the oldest when full, and buffers 
 
 When a POST, PUT, DELETE or other unsafe request returns a 2xx or 3xx status, Japka evicts all cached variants with the same normalized path and query. A GET already in progress for that target can finish serving its client, but its response cannot repopulate the cache. Fills for other targets continue normally. A rejected write leaves cached responses available.
 
-When coalescing is enabled, up to 16 distinct cache keys can have an active fill. Followers wait at most two seconds and check the cache again. If the response is private, the leader disconnects, the entry is invalidated, or the wait expires without a valid cached response, each follower can fetch independently. Only a complete, publicly cacheable response is shared. A request for a distinct key proceeds independently.
+With coalescing disabled, independent misses remain eligible for caching while other requests wait for upstream headers. The 16-copy limit applies when eligible response bodies arrive.
+
+With coalescing enabled, up to 16 distinct keys can have an active fill. While those slots are occupied, a miss for a new key goes to the upstream and bypasses storage. Followers for a tracked key wait at most two seconds and check the cache again. If the response is private, the leader disconnects, the entry is invalidated, or the wait expires without a valid cached response, each follower can fetch independently. Only a complete, publicly cacheable response is shared.
 
 ## Access logging
 

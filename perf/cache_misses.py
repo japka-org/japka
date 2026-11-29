@@ -26,7 +26,7 @@ BODY = fixture(4096)
 MODES = {"off": ("0", "0"), "independent": ("30", "0"), "coalesced": ("30", "1")}
 
 
-async def replay(binary, mode):
+async def replay(binary, mode, rounds):
     origin_calls = 0
     pending_rss = 0
     first_wave = asyncio.Event()
@@ -87,7 +87,7 @@ async def replay(binary, mode):
 
         async def visit(worker):
             nonlocal peak_rss
-            for turn in range(ROUNDS):
+            for turn in range(rounds):
                 start = perf_counter()
                 await fetch(f"/api/item/{turn * CLIENTS + worker}")
                 timings.append(perf_counter() - start)
@@ -98,13 +98,13 @@ async def replay(binary, mode):
             start = perf_counter()
             await asyncio.gather(*(visit(worker) for worker in range(CLIENTS)))
             elapsed = perf_counter() - start
-        assert origin_calls == len(timings) == CLIENTS * ROUNDS
+        assert origin_calls == len(timings) == CLIENTS * rounds
         paths = [f"/api/revisit/{i}" for i in range(CLIENTS)]
         async with asyncio.timeout(10):
             await asyncio.gather(*(fetch(path) for path in paths))
             hits = sum(await asyncio.gather(*(fetch(path) for path in paths)))
         assert revisit_calls == 2 * CLIENTS - hits
-        return dict(binary=binary.name, mode=mode, requests=origin_calls,
+        return dict(mode=mode, requests=origin_calls,
                     pending_rss_bytes=pending_rss, sampled_peak_rss_bytes=max(peak_rss, pending_rss),
                     requests_per_second=origin_calls / elapsed,
                     p95_ms=1000 * sorted(timings)[ceil(0.95 * len(timings)) - 1],
@@ -114,15 +114,19 @@ async def replay(binary, mode):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+")
+    parser.add_argument("--smoke", action="store_true", help="check all three modes with two rounds and one repetition")
     args = parser.parse_args()
     binaries = [executable(parser, path) for path in args.binaries]
+    labels = {binary: binary.name for binary in binaries}
+    if len(set(labels.values())) != len(binaries):
+        labels = {binary: str(path) for binary, path in zip(binaries, args.binaries)}
     hashes = {binary: file_sha256(binary) for binary in binaries}
     cases = [(binary, mode) for binary in binaries for mode in MODES]
-    for iteration in range(6):
+    for iteration in range(1 if args.smoke else 6):
         offset = iteration % len(cases)
         for binary, mode in cases[offset:] + cases[:offset]:
-            result = await replay(binary, mode)
-            print(json.dumps(dict(result, run=iteration + 1, sha256=hashes[binary])), flush=True)
+            result = await replay(binary, mode, 2 if args.smoke else ROUNDS)
+            print(json.dumps(dict(result, binary=labels[binary], run=iteration + 1, sha256=hashes[binary])), flush=True)
     for binary in binaries:
         if file_sha256(binary) != hashes[binary]:
             raise RuntimeError(f"{binary} changed during the replay")

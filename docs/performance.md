@@ -66,14 +66,16 @@ On an M4 Mac running macOS 27.2.1, 64 clients requested distinct URLs through th
 
 Values are medians of six runs per binary and mode, with the run order rotated. Even the two cache-disabled controls ranged from 6,111 to 10,744 requests/s across runs. The timings do not establish a throughput improvement. The revisit counts were identical across repeats. [All 36 runs](cache-miss-replay-m4.csv)
 
-An isolated allocator probe counted 63,476 bytes retained by 64 independent lookups with short paths and four ordinary headers. Applying the existing 16-key coalescing limit to independent lookups reduced that to 15,908 bytes. Saving 46.5 KiB cost 48 additional origin requests on the immediate reread, so Japka keeps independent fills eligible. Key sizes and the number of simultaneous misses determine the cost on other workloads.
+An isolated allocator probe counted 63,476 bytes retained by 64 independent lookups with short paths and four ordinary headers. Applying the existing 16-key coalescing limit to independent lookups reduced that to 15,908 bytes. Saving 46.5 KiB cost 48 additional origin requests on the immediate reread, so Japka keeps independent fills eligible. Key sizes and the number of simultaneous misses determine the cost on other workloads. [Allocator probe](../perf/cache-miss-trial/heap.rs) · [Trial patch](../perf/cache-miss-trial/cap.patch)
 
-To repeat the replay, build Japka and run the command below. Pass a second release binary to compare revisions. The runner uses one Japka network worker and emits a JSON line per run. [Replay script](../perf/cache_misses.py)
+To repeat the replay, install uv and run the commands below. Pass a second release binary to compare revisions. The runner uses one Japka network worker and emits a JSON line per run. [Replay script](../perf/cache_misses.py)
 
 ```sh
 cargo build --release --locked
 uv run --script perf/cache_misses.py target/release/japka > target/cache-misses.jsonl
 ```
+
+To reproduce the published comparison on macOS or Linux, use a checkout with the history for `ab4a890` (server) and `1ac8bcb` (replay). With uv and the [native build dependencies](deployment.md#build-from-source) available, run `sh perf/cache-miss-trial/run.sh`. It builds both release binaries in a temporary directory, prints the retained bytes and tracked keys for each to stderr, and writes the 36 replay measurements to stdout. [Comparison runner](../perf/cache-miss-trial/run.sh)
 
 ### Single-URL measurements
 

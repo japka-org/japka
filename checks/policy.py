@@ -166,6 +166,34 @@ def inflight_cache_checks(root, backend):
     backend.held_gets = {}
 
 
+def pending_key_limit_checks(root, backend):
+    for mode in ("0", "1"):
+        with running(root, backend, CACHE_TTL="30", CACHE_COALESCE=mode) as port, ThreadPoolExecutor(16) as clients:
+            release = Event()
+            pending = []
+            backend.held_gets = {}
+            try:
+                # Keep 16 keys pending before any response body needs a copy permit.
+                for i in range(16):
+                    path = f"/api/held/{mode}/{i}"
+                    started = Event()
+                    backend.held_gets[path, 1] = started, release
+                    pending.append(clients.submit(request, port, path))
+                    assert started.wait(3), path
+                path = f"/api/overflow/{mode}"
+                status, _, first = request(port, path)
+                assert status == 200
+                status, headers, second = request(port, path)
+                assert status == 200
+                assert ("age" in headers) == (mode == "0"), (mode, headers)
+                assert (first == second) == (mode == "0")
+                assert backend.RequestHandlerClass.calls[path] == (1 if mode == "0" else 2)
+            finally:
+                release.set()
+            assert all(item.result()[0] == 200 for item in pending)
+    backend.held_gets = {}
+
+
 def access_checks(root, backend):
     # Exercise two peer identities using only the standard loopback addresses.
     with socket.socket(socket.AF_INET6) as listener:
@@ -199,6 +227,7 @@ def main():
             (root / "index.html").write_bytes(PLAIN)
             cache_checks(root, backend)
             inflight_cache_checks(root, backend)
+            pending_key_limit_checks(root, backend)
             access_checks(root, backend)
     finally:
         backend.shutdown()

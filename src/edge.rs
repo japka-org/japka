@@ -4,7 +4,6 @@ mod h3_kit;
 use axum::{
     Router,
     body::{Body, Bytes, HttpBody},
-    extract::ConnectInfo,
     http::{
         Method, Request, Response, StatusCode,
         header::{ALT_SVC, CONTENT_LENGTH},
@@ -459,7 +458,7 @@ async fn serve_tcp(
         let service = ServiceBuilder::new()
             .map_request(move |mut req: Request<_>| {
                 let extensions = req.extensions_mut();
-                extensions.insert(ConnectInfo(peer));
+                extensions.insert(crate::PeerAddr(peer));
                 extensions.insert(sni.clone());
                 req
             })
@@ -512,7 +511,7 @@ async fn serve_h3(conn: quinn::Connection, app: Router) -> Result<(), h3::error:
             let Ok((mut request, stream)) = resolver.resolve_request().await else {
                 return;
             };
-            request.extensions_mut().insert(ConnectInfo(peer));
+            request.extensions_mut().insert(crate::PeerAddr(peer));
             request.extensions_mut().insert(sni);
             if let Err(error) = h3_request(request, stream, app).await {
                 eprintln!("HTTP/3 stream: {error}");

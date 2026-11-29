@@ -1,6 +1,6 @@
 //! Shared HTTP/1 connections and plaintext prior-knowledge HTTP/2 selection.
-use crate::PlainApp;
-use axum::{Router, extract::ConnectInfo};
+use crate::{PeerAddr, PlainApp};
+use axum::Router;
 use http_kit::{Body, FileRegion, Request, Response};
 use http_kit_h1::{ServerConfig, ServerConnection, ServerOutcome, Upgraded};
 use http_kit_io::{
@@ -157,7 +157,7 @@ async fn serve_socket(
         Ok(Ok(Sniff::Http2)) => {
             let service = tower::ServiceBuilder::new()
                 .map_request(move |mut req: hyper::Request<_>| {
-                    req.extensions_mut().insert(ConnectInfo(peer));
+                    req.extensions_mut().insert(PeerAddr(peer));
                     if transport.static_only {
                         req.extensions_mut().insert(Transport {
                             regions: false,
@@ -414,7 +414,7 @@ async fn dispatch(
 
 fn request(peer: SocketAddr, transport: Transport, req: Request) -> axum::extract::Request {
     let (mut parts, incoming) = req.into_parts();
-    parts.extensions.insert(ConnectInfo(peer));
+    parts.extensions.insert(PeerAddr(peer));
     parts.extensions.insert(transport);
     parts.extensions.insert(crate::websocket::KitUpgrade);
     axum::extract::Request::from_parts(parts, axum::body::Body::new(incoming))

@@ -1,14 +1,13 @@
 //! JSON access records emitted when the application produces response headers.
 use axum::http::uri::Authority;
 use axum::{
-    extract::{ConnectInfo, Request},
+    extract::Request,
     middleware::{self, Next},
     response::Response,
 };
 use std::{
     env,
     io::{self, Write},
-    net::SocketAddr,
     sync::{
         OnceLock,
         mpsc::{self, SyncSender},
@@ -102,7 +101,7 @@ async fn record(mut req: Request, next: Next) -> Response {
     let host = crate::routing::authority(&req);
     let peer = req
         .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
+        .get::<crate::PeerAddr>()
         .map(|v| v.0.ip().to_canonical());
     req.extensions_mut().insert(Enabled);
     let response = next.run(req).await;

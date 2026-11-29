@@ -17,7 +17,7 @@ http-kit = { version = "=0.8.2", default-features = false, features = ["fs"] }
 http-kit-h1 = { version = "=0.6.2", features = ["fs"] }
 http-kit-io = { version = "=0.6.2", features = ["tokio"] }
 http-kit-tls = { version = "=0.4.2", features = ["kernel"] }
-axum = { version = "0.8", default-features = false, features = ["tokio"] }
+axum = { version = "0.8", default-features = false }
 base64 = "0.22"
 ring = "0.17"
 httpdate = "1.0"
@@ -45,10 +45,7 @@ hyper-rustls = { version = "0.27.10", default-features = false, features = ["nat
 libc = "0.2"
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
-http-kit-h3 = { version = "=0.6.2", features = ["fs"] }
-
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-socket2 = "0.6"
+http-kit-h3 = { version = "=0.6.2", features = ["quiche"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_IO", "Win32_System_Threading"] }

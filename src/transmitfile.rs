@@ -2,7 +2,9 @@
 use std::{
     fs::File,
     io,
-    os::windows::io::{AsRawHandle, AsRawSocket, FromRawHandle, OwnedHandle},
+    os::windows::io::{
+        AsRawHandle, AsRawSocket, AsSocket, FromRawHandle, OwnedHandle, OwnedSocket,
+    },
     ptr,
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
@@ -27,7 +29,7 @@ pub struct Slot {
 }
 struct Job {
     _permit: SemaphorePermit<'static>,
-    socket: Arc<socket2::Socket>,
+    socket: Arc<OwnedSocket>,
     file: File,
     offset: u64,
     len: u64,
@@ -60,13 +62,13 @@ fn workers() -> Option<mpsc::Sender<Job>> {
     Some(tx)
 }
 
-pub fn socket(stream: &tokio::net::TcpStream) -> io::Result<Arc<socket2::Socket>> {
-    socket2::SockRef::from(stream).try_clone().map(Arc::new)
+pub fn socket(stream: &tokio::net::TcpStream) -> io::Result<Arc<OwnedSocket>> {
+    stream.as_socket().try_clone_to_owned().map(Arc::new)
 }
 
 pub async fn send<W: http_kit_io::SendFile, F: std::borrow::Borrow<File> + 'static>(
     writer: &mut W,
-    socket: &Arc<socket2::Socket>,
+    socket: &Arc<OwnedSocket>,
     file: F,
     offset: u64,
     len: usize,

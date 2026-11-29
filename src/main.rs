@@ -31,6 +31,7 @@ use hyper_util::{
 };
 use std::{
     env, io,
+    net::SocketAddr,
     path::PathBuf,
     sync::{
         Arc,
@@ -39,6 +40,9 @@ use std::{
     time::Duration,
 };
 use tokio::net::TcpListener;
+
+#[derive(Clone, Copy)]
+struct PeerAddr(SocketAddr);
 
 fn error_page(code: StatusCode) -> Response {
     let number = code.as_u16();

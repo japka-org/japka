@@ -1,8 +1,5 @@
-use super::{
-    CertificateDer, Credentials, MAX_H3_HEADER_BYTES, NegotiatedSni, h3_response_head,
-    serve_h3_quinn,
-};
-use axum::{Router, body::Body, extract::ConnectInfo, http::Method};
+use super::{CertificateDer, Credentials, MAX_H3_HEADER_BYTES, h3_response_head, serve_h3_quinn};
+use axum::{Router, body::Body, http::Method};
 use http_kit_h3::{ConnectionInfo, Server, ServerConfig};
 use http_kit_io::{
     FromStd,
@@ -159,9 +156,7 @@ async fn request_on_fixed_identity(request: http_kit::Request, app: Router) -> h
         .get::<ConnectionInfo>()
         .expect("the HTTP/3 server attaches connection information")
         .peer_addr();
-    parts.extensions.insert(ConnectInfo(peer));
-    // With one default certificate the router does not require SNI.
-    parts.extensions.insert(NegotiatedSni(None));
+    parts.extensions.insert(crate::PeerAddr(peer));
     let is_head = parts.method == Method::HEAD;
     let request = axum::extract::Request::from_parts(parts, Body::new(body));
     let response = app.oneshot(request).await.unwrap();

@@ -118,3 +118,7 @@ jobs:
           cargo +stable build --locked
           python -m pip install 'aioquic==1.9.2'
           python checks/edge_routing.py --http3-smoke
+      - name: Check native Windows file transfers
+        env:
+          JAPKA: target/debug/japka.exe
+        run: python checks/windows_transmitfile.py

@@ -264,8 +264,11 @@ def tls(root):
         with start(root, peer, **ca, **identity, JAPKA_HEALTH_PATH="/ready", JAPKA_HEALTH_INTERVAL_SECS="1") as port:
             eventually(lambda: o.calls["/ready"] > 0)
             assert request(port, "/api/test")[2] == b"encrypted"
-    with socket.socket() as refused:
-        refused.bind(("127.0.0.1", 0))
+    with socket.socket() as listener, socket.socket() as refused:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        # Keep the client's local port reserved without a listener, as in proxy_failure.py.
+        refused.connect(listener.getsockname())
         status, _, entry = logged_request(root, f"https://127.0.0.1:{refused.getsockname()[1]}", **ca)
         assert status == 502 and "upstream_tls_error" not in entry, entry
     print("HTTPS, CA and hostname validation, upstream TLS diagnostics and required mTLS identity passed", flush=True)

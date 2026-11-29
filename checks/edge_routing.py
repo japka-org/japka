@@ -291,7 +291,6 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
                DOCUMENT_ROOT=str(root), COMPRESS="0", UPSTREAMS=upstream, ALLOW_IPS="127.0.0.1")
     for suffix in ("CONFIG", "ROUTES", "HTTPS_REDIRECT"):
         env.pop(f"JAPKA_{suffix}", None)
-        env.pop(f"RILL_{suffix}", None)
     env.pop("JPM_ACME_WEBROOT", None)
     env.pop("DENY_IPS", None)
     if file_config:
@@ -557,23 +556,57 @@ def check_tls_http1_reuse(port, trust, root, backend):
     with ExitStack() as stack:
         client, reader = connect(stack)
         client.sendall(request("GET", path, {"Host": name, "X-Large": "x" * (70 * 1024)}))
-        read_exact_body(reader, read_head(reader), contents)
+        read_head(reader, 431)
 
-    with ExitStack() as stack:
-        client, _ = connect(stack)
-        start = time.monotonic()
-        # The 15-second header deadline starts after the previous response and must
-        # keep running when only part of the next request arrives.
-        time.sleep(8)
-        client.sendall(get[:-1])
-        client.settimeout(20 - (time.monotonic() - start))
-        with client.makefile("rb") as reader:
-            status = reader.readline()
+    def head_deadline():
+        with ExitStack() as stack:
+            client, reader = connect(stack)
+            time.sleep(8)  # Time spent idle before the first byte is separate.
+            start = time.monotonic()
+            client.sendall(get[:-2])
+            time.sleep(8)
+            client.sendall(get[-2:-1])
+            client.settimeout(20 - (time.monotonic() - start))
+            read_head(reader, 408)
+            elapsed = time.monotonic() - start
+            assert 13 <= elapsed <= 20, f"TLS header timeout after {elapsed:.2f}s"
+
+    def keep_alive_deadline():
+        with ExitStack() as stack:
+            client, reader = connect(stack)
+            client.settimeout(20)
+            start = time.monotonic()
+            assert reader.read(1) == b"", "idle TLS connection returned a response"
+            elapsed = time.monotonic() - start
+            assert 13 <= elapsed <= 20, f"TLS keep-alive timeout after {elapsed:.2f}s"
+
+    def body_deadline():
+        with ExitStack() as stack:
+            progressing, reader = connect(stack)
+            stalled, stalled_reader = connect(stack)
+            upload = b"body progress renews its own socket read deadline"
+            head = request("POST", "/upload/echo", {"Host": name, "Content-Length": str(len(upload))})
+            for client in (progressing, stalled):
+                client.sendall(head + upload[:7])
+            # The upload outlasts both the head deadline and one body-read interval.
+            time.sleep(16)
+            progressing.sendall(upload[7:14])
+            time.sleep(16)
+            progressing.sendall(upload[14:] + get)
+            read_exact_body(reader, read_head(reader), upload)
+            read_exact_body(reader, read_head(reader), contents)
+            # The stalled request did not deliver a complete response or keep the socket open.
+            status = stalled_reader.readline()
             if status:
-                assert status.startswith(b"HTTP/1.1 408 "), status
-                reader.read()  # Wait for EOF after the timeout response.
-        elapsed = time.monotonic() - start
-        assert 13 <= elapsed <= 20, f"TLS header timeout after {elapsed:.2f}s"
+                assert status.startswith((b"HTTP/1.1 408 ", b"HTTP/1.1 502 ")), status
+                stalled_reader.read()
+
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        head_check = tasks.submit(head_deadline)
+        idle_check = tasks.submit(keep_alive_deadline)
+        body_deadline()
+        head_check.result()
+        idle_check.result()
 
 
 def check_tls_truncated_upload(port, trust, backend, header, value, partial):

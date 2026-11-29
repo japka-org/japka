@@ -118,7 +118,7 @@ def check_http1(port, compression):
         for method, path, headers, status, expected in (
             ("GET", "/large.txt", {"Accept-Encoding": "gzip"}, 200, FILE),
             ("HEAD", "/large.txt", {}, 200, b""),
-            ("GET", "/", {"X-Large": "a" * (80 * 1024)}, 200, b"ready"),
+            ("GET", "/", {"X-Large": "a" * (32 * 1024)}, 200, b"ready"),
         ):
             client.request(method, path, headers=headers)
             response = client.getresponse()
@@ -136,6 +136,17 @@ def check_http1(port, compression):
         client.request("GET", "/", headers={f"X-Test-{i}": "v" for i in range(101)})
         response = client.getresponse()
         assert response.status in (400, 431), response.status
+        response.read()
+    finally:
+        client.close()
+
+
+def check_head_limit(port):
+    client = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        client.request("GET", "/", headers={"X-Large": "a" * (70 * 1024)})
+        response = client.getresponse()
+        assert response.status == 431, response.status
         response.read()
     finally:
         client.close()
@@ -184,6 +195,7 @@ def main():
                             TOKIO_WORKER_THREADS="2")
             with launch([JAPKA], dict(env, JAPKA_SENDFILE="0")) as port:
                 check_http1(port, False)
+                check_head_limit(port)
                 for method in ("POST", "GET"):
                     for phase in ("head", "body"):
                         check_cancellation(port, origin, method, phase)
@@ -198,6 +210,7 @@ def main():
                 check_cancellation(port, origin, "GET", "head")
             # Disabling compression allows the listener to use file regions.
             with launch([JAPKA], dict(env, JAPKA_SENDFILE="1", COMPRESS="0")) as port:
+                check_head_limit(port)
                 for method in ("GET", "POST"):
                     for phase in ("head", "body"):
                         check_cancellation(port, origin, method, phase)

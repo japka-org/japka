@@ -132,7 +132,7 @@ fn invalid(var: &str, reason: &str) -> io::Error {
 }
 
 fn variable(name: &str) -> io::Result<Option<String>> {
-    match crate::settings::var(name) {
+    match env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),
         Err(_) => Err(invalid(name, "must be valid UTF-8")),

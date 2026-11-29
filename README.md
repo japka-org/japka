@@ -14,16 +14,8 @@ Japka is a web server, reverse proxy, and load balancer written in Rust. It can 
 ## What's new in 0.5.0
 
 - HTTP Kit serves HTTP/1.1 and uses quiche for HTTP/3 with a single default certificate on Linux, macOS and Windows. HTTPS with named or managed certificates uses HTTP/2 and HTTP/1.1. [HTTPS guide](docs/edge.md)
-- The pooled HTTP(S) client handles all HTTP upstreams. [Upgrading from 0.4.x](docs/migration.md#upgrading-from-japka-04x)
-
-### Changes introduced in 0.4.1
-
-Japka uses buffered HTTPS file delivery on Linux when it cannot identify an accelerated kernel AES-GCM driver. HTTP/1.1 watches for disconnects on proxy requests, including on plaintext listeners with direct file delivery. [Static file delivery](docs/static-io.md) · [Connection handling](docs/routing.md#http11-client-disconnects)
-
-### Changes introduced in 0.4.0
-
-- Eligible large HTTPS HTTP/1.1 downloads use native sendfile on Linux 6.13 or newer with eligible kernel TLS and compression disabled. [Static file delivery](docs/static-io.md)
-- Proxy managers can reload per-host HTTPS redirects, HSTS, and response actions alongside routes and certificates. Route hosts now accept leading wildcards. [Per-host settings](docs/edge.md#per-host-settings-for-proxy-managers) · [Virtual hosts](docs/routing.md)
+- The pooled HTTP(S) client handles all HTTP upstreams. [Routing and load balancing](docs/routing.md)
+- HTTP/1.1 uses the same request size and body-read limits for buffered responses, direct file delivery, and TLS. [HTTP/1.1 request limits](docs/static-io.md#http11-request-limits)
 
 ## Install with Cargo
 

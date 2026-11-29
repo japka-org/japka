@@ -208,7 +208,6 @@ pub(super) fn settings() -> Vec<Value> {
         .map(|(name, accepts, default, description)| {
             let mut entry = json!({
                 "name": name, "accepts": accepts, "default": default, "description": description,
-                "alias": name.strip_prefix("JAPKA_").map(|suffix| format!("RILL_{suffix}")),
                 "change_requires": "restart",
             });
             if let Some(field) = match *name {

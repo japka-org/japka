@@ -3,6 +3,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import socket
@@ -212,6 +213,25 @@ def tls(root):
     ctx.load_verify_locations(root / "ca.pem")
     ca = dict(JAPKA_UPSTREAM_CA=str(root / "ca.pem"))
     identity = dict(JAPKA_UPSTREAM_CERT=str(root / "client.pem"), JAPKA_UPSTREAM_KEY=str(root / "client.key"))
+    missing = str(root / "nonexistent.pem")
+    for settings, message in (
+        (dict(ca, **identity), None),
+        (dict(JAPKA_UPSTREAM_CA=missing), "JAPKA_UPSTREAM_CA"),
+        (dict(identity, JAPKA_UPSTREAM_CERT=missing), "JAPKA_UPSTREAM_CERT"),
+        (dict(identity, JAPKA_UPSTREAM_KEY=missing), "JAPKA_UPSTREAM_KEY"),
+        (dict(JAPKA_UPSTREAM_CERT=identity["JAPKA_UPSTREAM_CERT"], RILL_UPSTREAM_KEY=identity["JAPKA_UPSTREAM_KEY"]),
+         "set JAPKA_UPSTREAM_CERT and JAPKA_UPSTREAM_KEY together"),
+        (dict(JAPKA_UPSTREAM_KEY=identity["JAPKA_UPSTREAM_KEY"], RILL_UPSTREAM_CERT=identity["JAPKA_UPSTREAM_CERT"]),
+         "set JAPKA_UPSTREAM_CERT and JAPKA_UPSTREAM_KEY together"),
+        (dict(identity, JAPKA_UPSTREAM_KEY=str(root / "server.key")), "JAPKA_UPSTREAM_CERT/KEY"),
+    ):
+        # Check startup credential validation without an HTTPS route.
+        env = clean_env(DOCUMENT_ROOT=str(root), **settings)
+        result = subprocess.run([JAPKA, "config", "test"], env=env, capture_output=True, text=True, timeout=10)
+        assert result.returncode == (0 if message is None else 1), (result.stdout, result.stderr)
+        if message is not None:
+            error = json.loads(result.stdout)["diagnostics"][0]
+            assert message in error["message"], error
     with origin("encrypted", tls=ctx) as o:
         peer = f"https://localhost:{o.server_port}"
         with start(root, peer, **ca) as port:

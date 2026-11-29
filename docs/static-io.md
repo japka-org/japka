@@ -57,9 +57,11 @@ Truncating an actively transferring file can close that connection before the
 response completes. Publish replacements by renaming a complete file into
 place.
 
-## Plaintext HTTP/1 request limits
+## HTTP/1.1 request limits
 
-Japka allows 60 seconds between requests and 30 seconds to read a request head after input arrives. The direct-file and static-only listeners cap the head at 64 KiB and allow 30 seconds per request-body read. The buffered public listener caps the head at 408 KiB and has no per-read deadline for the request body.
+HTTP/1.1 request heads are limited to 64 KiB and 100 header fields. Each request-body socket read has a 30-second deadline. An upload can take longer while it continues to deliver data.
+
+Plaintext allows up to 60 seconds idle between requests and 30 seconds to read a request head. HTTPS uses 15 seconds for each phase. On a reused connection, the head deadline starts when the first byte of the new request arrives.
 
 ## Windows TransmitFile
 

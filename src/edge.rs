@@ -15,7 +15,7 @@ use hyper_util::{
 use std::{
     cell::RefCell,
     collections::HashSet,
-    fs, io,
+    env, fs, io,
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -24,7 +24,6 @@ use tokio::net::TcpListener;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tower::ServiceBuilder;
 
-pub(crate) const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_H2_STREAMS: u32 = 256;
 const KERNEL_RETRY_DELAY: Duration = Duration::from_secs(30);
 
@@ -136,7 +135,7 @@ pub fn credentials(
 ) -> io::Result<Credentials> {
     let (default, _chain_pem, _key_pem) = load_key(cert, key)?;
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    let kit = (hosts.is_empty() && std::env::var_os("JPM_ACME_WEBROOT").is_none())
+    let kit = (hosts.is_empty() && env::var_os("JPM_ACME_WEBROOT").is_none())
         .then(|| h3_kit::Identity::new(default.cert.clone(), _chain_pem, _key_pem));
     let default = Arc::new(default);
     let mut named = ResolvesServerCertUsingSni::new();
@@ -190,8 +189,8 @@ pub fn redirect_from_env(app: crate::PlainApp) -> io::Result<crate::PlainApp> {
         middleware::{self, Next},
         response::{IntoResponse, Redirect},
     };
-    let target = match crate::settings::var("JAPKA_HTTPS_REDIRECT") {
-        Err(std::env::VarError::NotPresent) => return Ok(app),
+    let target = match env::var("JAPKA_HTTPS_REDIRECT") {
+        Err(env::VarError::NotPresent) => return Ok(app),
         value => value.map_err(|e| io::Error::other(format!("JAPKA_HTTPS_REDIRECT: {e}")))?,
     };
     let authority: Authority = target
@@ -381,11 +380,9 @@ async fn serve_tcp(
     } else {
         let file_regions = stream.mode() == Mode::Kernel;
         let (read, write) = stream.split();
-        let config = http_kit_h1::ServerConfig::default();
         crate::plain::serve_http1(
             read,
             write,
-            config,
             app,
             crate::plain::Https {
                 peer,

@@ -354,7 +354,7 @@ impl<'a> Mode<'a> {
             Self::Inspect {
                 path: Some(path), ..
             } => Some(path.to_path_buf()),
-            _ => settings::var_os("JAPKA_CONFIG").map(PathBuf::from),
+            _ => env::var_os("JAPKA_CONFIG").map(PathBuf::from),
         }
     }
     fn snapshot(self) -> Option<&'a mut config_review::Snapshot> {
@@ -368,7 +368,7 @@ impl<'a> Mode<'a> {
 fn runtime(mode: Mode<'_>) -> io::Result<()> {
     let check = mode.check();
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get());
-    let enable_sendfile = match crate::settings::var("JAPKA_SENDFILE").as_deref() {
+    let enable_sendfile = match env::var("JAPKA_SENDFILE").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
         Err(env::VarError::NotPresent) => cfg!(any(windows, target_os = "linux")),
@@ -379,7 +379,7 @@ fn runtime(mode: Mode<'_>) -> io::Result<()> {
         && enable_sendfile
         && streams.is_empty()
         && env::var_os("TLS_LISTEN").is_none()
-        && crate::settings::var_os("JAPKA_STATIC_LISTEN").is_none()
+        && env::var_os("JAPKA_STATIC_LISTEN").is_none()
         && !policy::compression_from_env()?;
     let workers = match env::var("TOKIO_WORKER_THREADS") {
         Ok(value) => value
@@ -395,7 +395,7 @@ fn runtime(mode: Mode<'_>) -> io::Result<()> {
     let independent_io = direct_http
         && workers > 1
         && (workers == 2 || (mode.path().is_none() && routing::from_env()?.is_empty()));
-    let blocking_threads = match crate::settings::var("JAPKA_BLOCKING_THREADS") {
+    let blocking_threads = match env::var("JAPKA_BLOCKING_THREADS") {
         Ok(value) => usize::from(
             value
                 .parse::<std::num::NonZeroU16>()
@@ -469,7 +469,7 @@ async fn shutdown_signal() {
 }
 
 fn env_utf8(name: &str) -> io::Result<Option<String>> {
-    match crate::settings::var(name) {
+    match env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),
         Err(_) => Err(io::Error::other(format!("{name} must be valid UTF-8"))),

@@ -42,7 +42,6 @@ def main():
         env = dict(os.environ, DOCUMENT_ROOT=directory, TOKIO_WORKER_THREADS="1",
                    JAPKA_BLOCKING_THREADS="1")
         env.pop("JAPKA_SENDFILE", None)
-        env.pop("RILL_SENDFILE", None)
         with launch([JAPKA], dict(env, COMPRESS="0")) as port:
             pipeline(port)
             ranges_and_validators(port)

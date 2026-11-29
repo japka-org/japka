@@ -13,7 +13,7 @@ Closing the QUIC connection cancels in-flight proxied requests. With HTTP Kit 0.
 Eligible HTTP/1.1 downloads can use sendfile on Linux with kTLS. HTTP/2,
 HTTP/3, and HTTPS connections without kTLS use buffered file delivery.
 
-HTTPS HTTP/1.1 caps request heads at 408 KiB, allows 15 seconds between requests, and has no per-read deadline for the request body.
+HTTPS HTTP/1.1 allows 15 seconds for idle keep-alive and 15 seconds to read a request head. It uses the shared HTTP/1.1 request size and body read limits. [HTTP/1.1 request limits](static-io.md#http11-request-limits)
 
 [Static file settings](static-io.md)
 

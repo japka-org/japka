@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
+from xml.etree import ElementTree
 
 
 class Page(HTMLParser):
@@ -112,9 +113,17 @@ def check(origin, site, dist):
     with urlopen(origin + base + "robots.txt") as response:
         robots = response.read().decode().splitlines()
     assert "User-agent: *" in robots and "Allow: " + base in robots
-    assert "Sitemap: " + site._replace(path=base + "sitemap.xml").geturl() in robots
-    with urlopen(origin + base + "sitemap.xml") as response:
-        assert response.read() == (dist / "sitemap-index.xml").read_bytes()
+    sitemap = base + "sitemap-index.xml"
+    assert "Sitemap: " + site._replace(path=sitemap).geturl() in robots
+    with urlopen(origin + sitemap) as response:
+        index = ElementTree.fromstring(response.read())
+    sitemaps = index.findall("{*}sitemap/{*}loc")
+    assert sitemaps, sitemap
+    for entry in sitemaps:
+        link = urlsplit(entry.text)
+        assert link.scheme == site.scheme and link.netloc == site.netloc and link.path.startswith(base), entry.text
+        with urlopen(Request(origin + link.path, method="HEAD")) as response:
+            assert response.status == 200, entry.text
     print(f"{len(pages)} pages and {len(visited)} internal targets verified at {base}")
 
 

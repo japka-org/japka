@@ -21,7 +21,7 @@ pub struct AssetCache {
 
 impl AssetCache {
     pub fn from_env() -> io::Result<Option<Arc<Self>>> {
-        let value = match crate::settings::var("JAPKA_ASSET_CACHE_ENTRIES") {
+        let value = match env::var("JAPKA_ASSET_CACHE_ENTRIES") {
             Ok(value) => value,
             Err(env::VarError::NotPresent) => return Ok(None),
             Err(error) => return Err(io::Error::other(error)),

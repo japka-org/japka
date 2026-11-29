@@ -47,9 +47,3 @@ Run this with the deployment's working directory, default `DOCUMENT_ROOT`, reada
 The importer recognizes HTTP server blocks, exact DNS names, one compatible plaintext listen address, absolute server-level roots, slash-terminated prefix locations, URI-preserving HTTP(S) proxy targets and simple unweighted upstream groups. It expands exact includes and single-asterisk filename globs found in a dump. For raw input without section markers, diagnostics identify the supplied path or `<stdin>`. An unmatched include needs review, even if the original glob intentionally matched nothing.
 
 TLS directives, inheritance, variables, regex locations, rewrites, header overrides, authentication, FastCGI, custom limits, and other unhandled directives receive diagnostics. For example, the Japka server supports SNI, but this importer leaves selection of a default certificate and named chains to the operator. Unknown-host behavior, upstream headers and buffering also need comparison. Keep NGINX running while testing the candidate against representative requests, including failed logins, missing files, unknown hosts and requests with query strings.
-
-## Upgrading from Japka 0.4.x
-
-Remove `JAPKA_FIXED_UPSTREAM` from the startup environment. Existing HTTP and HTTPS upstream routes automatically use the general pooled client. [Routing and load balancing](routing.md)
-
-Listeners using named certificates in `tls.hosts` or managed host TLS serve HTTPS over TCP with HTTP/2 and HTTP/1.1. Clients configured for HTTP/3 only need to allow HTTP/2 or HTTP/1.1 on those listeners. A single default certificate can still serve HTTP/3 on supported platforms. [HTTPS and HTTP/3](edge.md)

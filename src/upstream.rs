@@ -76,7 +76,7 @@ impl Transport {
         ))
         .with_safe_default_protocol_versions()
         .map_err(io::Error::other)?;
-        let tls = if let Some(ca) = crate::settings::var_os("JAPKA_UPSTREAM_CA") {
+        let tls = if let Some(ca) = env::var_os("JAPKA_UPSTREAM_CA") {
             let mut roots = RootCertStore::empty();
             for cert in CertificateDer::pem_file_iter(&ca).map_err(|e| {
                 io::Error::other(format!("JAPKA_UPSTREAM_CA ({}): {e}", ca.to_string_lossy()))
@@ -100,8 +100,8 @@ impl Transport {
             tls.with_native_roots()?
         };
         let tls = match (
-            crate::settings::var_os("JAPKA_UPSTREAM_CERT"),
-            crate::settings::var_os("JAPKA_UPSTREAM_KEY"),
+            env::var_os("JAPKA_UPSTREAM_CERT"),
+            env::var_os("JAPKA_UPSTREAM_KEY"),
         ) {
             (Some(cert), Some(key)) => tls
                 .with_client_auth_cert(
@@ -138,9 +138,9 @@ impl Transport {
     }
 
     pub fn validate_env() -> io::Result<()> {
-        if crate::settings::var_os("JAPKA_UPSTREAM_CA").is_some()
-            || crate::settings::var_os("JAPKA_UPSTREAM_CERT").is_some()
-            || crate::settings::var_os("JAPKA_UPSTREAM_KEY").is_some()
+        if env::var_os("JAPKA_UPSTREAM_CA").is_some()
+            || env::var_os("JAPKA_UPSTREAM_CERT").is_some()
+            || env::var_os("JAPKA_UPSTREAM_KEY").is_some()
         {
             let _ = Self::build_tls_config()?;
         }

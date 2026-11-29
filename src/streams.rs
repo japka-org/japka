@@ -167,7 +167,7 @@ pub(crate) async fn bind(config: Vec<ListenerConfig>) -> io::Result<Vec<BoundLis
 }
 
 fn env_setting(name: &str) -> io::Result<Option<String>> {
-    match crate::settings::var(name) {
+    match env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),
         Err(err) => Err(invalid(format!("{name}: {err}"))),

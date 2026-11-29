@@ -54,7 +54,7 @@ impl Drop for Route {
 }
 
 pub fn from_env() -> io::Result<Vec<Definition>> {
-    let mut definitions: Vec<Definition> = match crate::settings::var("JAPKA_ROUTES") {
+    let mut definitions: Vec<Definition> = match env::var("JAPKA_ROUTES") {
         Ok(json) => crate::settings::parse_json(json.as_bytes())
             .map_err(|e| crate::settings::context(e, "JAPKA_ROUTES"))?,
         Err(env::VarError::NotPresent) => vec![],

@@ -8,7 +8,7 @@ Install the CLI with Cargo to serve files from your machine, run the published c
 
 ## Install with Cargo
 
-Cargo compiles Japka 0.4.0 and its native HTTP/3 dependencies. Install the [source build prerequisites](#source-build-prerequisites) before running:
+Cargo compiles Japka and its native HTTP/3 dependencies. Install the [source build prerequisites](#source-build-prerequisites) before running:
 
 ```sh
 cargo install --locked japka

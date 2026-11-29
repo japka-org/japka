@@ -1,5 +1,6 @@
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod h3_kit;
+mod kernel_tls;
 
 use axum::{
     Router,
@@ -13,7 +14,7 @@ use bytes::Buf;
 use futures_util::FutureExt;
 use http_body_util::{BodyExt, StreamBody};
 use http_kit_io::{FromStd, Listener, Split, poll::CopyingPoll, tokio::Tokio};
-use http_kit_tls::{KernelTls, Mode, TlsAcceptor, rustls};
+use http_kit_tls::{Mode, TlsAcceptor, rustls};
 use hyper_util::{
     rt::{TokioExecutor, TokioIo},
     service::TowerToHyperService,
@@ -257,7 +258,7 @@ pub async fn serve(
             .clone()
             .expect("TLS listener always has credentials")
     };
-    let kernel = kernel_tls(file_regions).await;
+    let kernel = kernel_tls::probe(file_regions).await;
     let kernel_retry_at = Arc::new(Mutex::new(None));
     let acceptors = |generation: &Credentials| {
         let user = TlsAcceptor::new(generation.tcp.clone());
@@ -377,33 +378,6 @@ async fn serve_h3_quinn(
             }
         }
     }
-}
-
-async fn kernel_tls(file_regions: bool) -> Option<KernelTls> {
-    if !file_regions || !cfg!(target_os = "linux") {
-        return None;
-    }
-    tokio::task::spawn_blocking(|| {
-        // The crate can hand TLS 1.3 to kernels that cannot replace RX keys.
-        // Keep the record layer in rustls until both operations are supported.
-        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
-        let mut version = release.trim().split(['.', '-']);
-        let major = version.next()?.parse::<u32>().ok()?;
-        let minor = version.next()?.parse::<u32>().ok()?;
-        if (major, minor) < (6, 13) {
-            return None;
-        }
-        match KernelTls::probe() {
-            Ok(kernel) => kernel.is_available().then_some(kernel),
-            Err(error) => {
-                eprintln!("HTTPS kernel TLS probe: {error}");
-                None
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
 }
 
 async fn serve_tcp(

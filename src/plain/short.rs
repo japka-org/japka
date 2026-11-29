@@ -12,6 +12,7 @@ pub(super) async fn short_request<W: Write + http_kit_io::SendFile>(
     peer: SocketAddr,
     transport: Transport,
     limits: &http_kit_h1::Limits,
+    activity: Option<&std::sync::Arc<super::peer::Activity>>,
 ) -> io::Result<Option<bool>> {
     use axum::http::Method;
     use bytes::Buf;
@@ -34,6 +35,7 @@ pub(super) async fn short_request<W: Write + http_kit_io::SendFile>(
         peer,
         transport,
         Request::from_parts(request.parts, Body::empty()),
+        activity,
     )
     .await;
     send_response(writer, &info, response).await.map(Some)

@@ -1,4 +1,4 @@
-"""Exercise buffered public HTTP/1 and h2c, including proxy cancellation."""
+"""Exercise public HTTP/1 and h2c, including proxy cancellation with and without sendfile."""
 
 from gzip import decompress
 from http.client import HTTPConnection, HTTPResponse
@@ -58,10 +58,12 @@ class Origin(BaseHTTPRequestHandler):
         pass
 
 
-def check_cancellation(port, origin, method, phase, *, reset=True):
+def check_cancellation(port, origin, method, phase, *, reset=True, upgrade=False):
     path = f"/api/{method.lower()}-{phase}"
     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
         head = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\n".encode()
+        if upgrade:
+            head += b"Connection: Upgrade\r\nUpgrade: h2c\r\n"
         if phase == "upload":
             client.sendall(head + b"Content-Length: 100\r\n\r\nx")
         elif phase == "chunked-upload":
@@ -195,10 +197,19 @@ def main():
                 check_http1(port, True)
                 check_h2c(port)
                 check_cancellation(port, origin, "GET", "head")
+            # Compression disables file regions even when sendfile is enabled.
+            with launch([JAPKA], dict(env, JAPKA_SENDFILE="1", COMPRESS="0",
+                                      JAPKA_FIXED_UPSTREAM="0")) as port:
+                for method in ("GET", "POST"):
+                    for phase in ("head", "body"):
+                        check_cancellation(port, origin, method, phase)
+                    check_half_close(port, origin, method, pipeline=True)
+                check_cancellation(port, origin, "GET", "body", upgrade=True)
+                check_cancellation(port, origin, "POST", "upload", reset=False)
         finally:
             origin.shutdown()
             worker.join()
-    print("Buffered files, gzip, peer policy, H1 limits, h2c and proxy disconnects passed.")
+    print("Buffered files, gzip, peer policy, H1 limits, h2c and proxy disconnects with and without sendfile passed.")
 
 
 if __name__ == "__main__":

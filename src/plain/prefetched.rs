@@ -16,6 +16,18 @@ impl<R> Reader<R> {
     pub(super) fn pending_len(&self) -> usize {
         self.pending.len()
     }
+
+    fn append(&mut self, bytes: Bytes) {
+        if self.pending.is_empty() {
+            self.pending = bytes;
+        } else {
+            let mut pending = std::mem::take(&mut self.pending)
+                .try_into_mut()
+                .unwrap_or_else(|bytes| BytesMut::from(bytes.as_ref()));
+            pending.extend_from_slice(&bytes);
+            self.pending = pending.freeze();
+        }
+    }
 }
 
 impl<R: Read> Reader<R> {
@@ -23,17 +35,30 @@ impl<R: Read> Reader<R> {
         let BufResult(result, bytes) = self.reader.read(Vec::with_capacity(capacity)).await;
         let n = result?;
         if n != 0 {
-            self.pending = if self.pending.is_empty() {
-                Bytes::from(bytes)
-            } else {
-                let mut pending = std::mem::take(&mut self.pending)
-                    .try_into_mut()
-                    .unwrap_or_else(|bytes| BytesMut::from(bytes.as_ref()));
-                pending.extend_from_slice(&bytes);
-                pending.freeze()
-            };
+            self.append(Bytes::from(bytes));
         }
         Ok(n)
+    }
+}
+
+impl Reader<super::TcpReadHalf> {
+    pub(super) async fn prefetch_tcp(&mut self, capacity: usize) -> io::Result<usize> {
+        let socket = self.reader.get_ref().get_ref();
+        loop {
+            socket.readable().await?;
+            // A stale readiness event need not allocate per proxy request.
+            let mut scratch = [0; super::peer::PROBE_READ_SIZE];
+            match socket.try_read(&mut scratch[..capacity]) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
+                Ok(n) => {
+                    if n != 0 {
+                        self.append(Bytes::copy_from_slice(&scratch[..n]));
+                    }
+                    return Ok(n);
+                }
+            }
+        }
     }
 }
 

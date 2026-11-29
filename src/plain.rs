@@ -13,10 +13,11 @@ mod dispatch_workers;
 #[cfg(any(windows, target_os = "linux"))]
 mod file_writer;
 mod header_timer;
-mod peer;
+pub(crate) mod peer;
 mod prefetched;
 mod short;
 mod workers;
+type TcpReadHalf = http_kit_io::ReadHalf<http_kit_io::tokio::TcpStream>;
 pub(crate) use dispatch_workers::ConnectionWorkers;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub use workers::WorkerReactors;
@@ -84,21 +85,17 @@ where
         let sni = sni.clone();
         let activity = activity.clone();
         async move {
-            let mut req = request(peer, transport, req);
+            let mut req = request(peer, transport, req.map(|body| activity.watch_upload(body)));
             req.extensions_mut().insert(sni);
-            let watch = !req.headers().contains_key(axum::http::header::UPGRADE);
-            let response = activity
-                .respond(watch, async {
-                    tower::ServiceExt::oneshot(app, req).await.unwrap()
-                })
-                .await;
+            req.extensions_mut().insert(activity);
+            let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
             crate::edge::normalize_headers(response)
         }
     });
     tokio::select! {
         biased;
         result = serve => result,
-        result = read.closed() => result,
+        result = read.closed(prefetched::Reader::prefetch) => result,
     }
 }
 
@@ -210,29 +207,57 @@ async fn serve_socket(
 }
 
 async fn serve_socket_h1<W: Write + SendFile + SpliceWrite>(
-    read: http_kit_io::ReadHalf<http_kit_io::tokio::TcpStream>,
-    mut write: W,
+    read: TcpReadHalf,
+    write: W,
+    peer: SocketAddr,
+    app: PlainApp,
+    transport: Transport,
+    config: ServerConfig,
+    pending: bytes::BytesMut,
+) -> io::Result<()> {
+    if transport.static_only {
+        return serve_short_and_full((read, write), peer, app, transport, config, pending, None)
+            .await;
+    }
+    let activity = std::sync::Arc::new(peer::Activity::default());
+    let read = peer::Reader::new(read, bytes::Bytes::new(), activity.clone());
+    let serve = serve_short_and_full(
+        (read.for_driver(), write),
+        peer,
+        app,
+        transport,
+        config,
+        pending,
+        Some(&activity),
+    );
+    tokio::select! {
+        biased;
+        result = serve => result,
+        result = read.closed(prefetched::Reader::prefetch_tcp) => result,
+    }
+}
+
+async fn serve_short_and_full<R, W>(
+    (mut read, mut write): (R, W),
     peer: SocketAddr,
     app: PlainApp,
     transport: Transport,
     config: ServerConfig,
     mut pending: bytes::BytesMut,
-) -> io::Result<()> {
+    activity: Option<&std::sync::Arc<peer::Activity>>,
+) -> io::Result<()>
+where
+    R: ReadOwned + SpliceRead,
+    W: Write + SendFile + SpliceWrite,
+{
     let idle = config.keep_alive_timeout.unwrap();
-    let tcp = read.get_ref().get_ref();
     loop {
         if pending.is_empty() {
             pending.reserve(1024);
-            let read = async {
-                loop {
-                    tcp.readable().await?;
-                    match tcp.try_read_buf(&mut pending) {
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                        result => return result,
-                    }
-                }
-            };
-            if tokio::time::timeout(idle, read).await?? == 0 {
+            let BufResult(result, returned) =
+                tokio::time::timeout(idle, read.read(pending)).await?;
+            pending = returned;
+            if result? == 0 {
                 return Ok(());
             }
         }
@@ -244,6 +269,7 @@ async fn serve_socket_h1<W: Write + SendFile + SpliceWrite>(
             peer,
             transport,
             &config.limits,
+            activity,
         ))
         .await?
         {
@@ -254,13 +280,13 @@ async fn serve_socket_h1<W: Write + SendFile + SpliceWrite>(
     }
     let read = prefetched::Reader::new(pending.freeze(), read);
     Box::pin(serve_h1(read, write, config, Tokio, |req| {
-        dispatch(app.clone(), peer, transport, req)
+        dispatch(app.clone(), peer, transport, req, activity)
     }))
     .await
 }
 
-async fn serve_buffered_h1<R, W>(
-    read: R,
+async fn serve_buffered_h1<W>(
+    read: TcpReadHalf,
     write: W,
     config: ServerConfig,
     app: PlainApp,
@@ -269,7 +295,6 @@ async fn serve_buffered_h1<R, W>(
     pending: bytes::Bytes,
 ) -> io::Result<()>
 where
-    R: ReadOwned + SpliceRead,
     W: Write + SendFile + SpliceWrite,
 {
     let timer = header_timer::HeaderTimer::default();
@@ -277,20 +302,12 @@ where
     let read = peer::Reader::new(read, pending, activity.clone());
     let serve = serve_h1(read.for_driver(), write, config, &timer, |req| {
         timer.reset();
-        let activity = activity.clone();
-        let watch = !req.headers().contains_key(axum::http::header::UPGRADE);
-        let response = dispatch(
-            app.clone(),
-            peer,
-            transport,
-            req.map(|body| activity.watch_upload(body)),
-        );
-        async move { activity.respond(watch, response).await }
+        dispatch(app.clone(), peer, transport, req, Some(&activity))
     });
     tokio::select! {
         biased;
         result = serve => result,
-        result = read.closed() => result,
+        result = read.closed(prefetched::Reader::prefetch_tcp) => result,
     }
 }
 
@@ -408,8 +425,16 @@ async fn dispatch(
     peer: SocketAddr,
     transport: Transport,
     req: Request,
+    activity: Option<&std::sync::Arc<peer::Activity>>,
 ) -> axum::response::Response {
-    crate::edge::normalize_headers(app.respond(request(peer, transport, req)).await)
+    let req = if let Some(activity) = activity {
+        let mut req = request(peer, transport, req.map(|body| activity.watch_upload(body)));
+        req.extensions_mut().insert(activity.clone());
+        req
+    } else {
+        request(peer, transport, req)
+    };
+    crate::edge::normalize_headers(app.respond(req).await)
 }
 
 fn request(peer: SocketAddr, transport: Transport, req: Request) -> axum::extract::Request {

@@ -18,7 +18,7 @@ use std::{
     env, fs, io,
     path::Path,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::net::TcpListener;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
@@ -395,6 +395,25 @@ async fn serve_tcp(
     if let Err(error) = result {
         eprintln!("HTTPS connection from {peer}: {error}");
     }
+}
+
+/// HTTP dates have one-second precision. Keep one formatted value per worker.
+pub(crate) fn response_date() -> HeaderValue {
+    thread_local! {
+        static DATE: RefCell<Option<(u64, HeaderValue)>> = const { RefCell::new(None) };
+    }
+    let now = SystemTime::now();
+    let second = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    DATE.with_borrow_mut(|cached| {
+        if let Some((previous, value)) = cached
+            && *previous == second
+        {
+            return value.clone();
+        }
+        let value = HeaderValue::from_str(&httpdate::fmt_http_date(now)).expect("valid HTTP date");
+        *cached = Some((second, value.clone()));
+        value
+    })
 }
 
 // Axum infers a zero content length from empty bodies. On a 304 that

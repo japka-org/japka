@@ -623,14 +623,16 @@ impl PlainApp {
         }
     }
 
-    async fn respond(self, req: Request) -> Response {
+    async fn respond(&self, req: Request) -> Response {
         // Keep Axum's method-specific HEAD and CONNECT response handling.
         if req.method() == axum::http::Method::GET
-            && let Some(dispatch) = self.direct
+            && let Some(dispatch) = &self.direct
         {
             return dispatch.handle(req).await;
         }
-        tower::ServiceExt::oneshot(self.router, req).await.unwrap()
+        tower::ServiceExt::oneshot(self.router.clone(), req)
+            .await
+            .unwrap()
     }
 }
 

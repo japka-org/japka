@@ -14,7 +14,7 @@ use std::{
     future::pending,
     io, net,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use tokio::sync::{oneshot, watch};
 use tower::ServiceExt;
@@ -184,12 +184,10 @@ async fn request_on_fixed_identity(
     let is_head = parts.method == Method::HEAD;
     let request = axum::extract::Request::from_parts(parts, Body::new(body));
     let mut response = normalize_headers(app.oneshot(request).await.unwrap());
-    if !response.headers().contains_key(DATE) {
-        let date = httpdate::fmt_http_date(SystemTime::now());
-        response
-            .headers_mut()
-            .insert(DATE, date.parse().expect("valid HTTP date"));
-    }
+    response
+        .headers_mut()
+        .entry(DATE)
+        .or_insert_with(super::response_date);
     let status = response.status();
     if status.is_informational()
         || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)

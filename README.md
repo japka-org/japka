@@ -2,23 +2,11 @@
 
 Japka is a web server, reverse proxy, and load balancer written in Rust. It can serve your website from disk and forward requests under `/api/` to your application. When the application runs on several backends, Japka distributes requests across them.
 
-> [!WARNING]
-> Japka is in early development and may contain bugs or security vulnerabilities. Test your configuration in a staging environment before routing production traffic through it.
-
 [Project website](https://japka.org/) · [Operator guides](https://japka.org/docs/)
 
 - **Routing and protocols.** Route by hostname and path, serve HTTPS over HTTP/1.1 and HTTP/2 with optional HTTP/3, and proxy WebSocket connections.
 - **Health checks and reloads.** Send traffic to healthy backends and update routes and certificates on Unix while existing requests finish.
 - **AI-assisted configuration.** Open the **AI agent** tab in the quickstart to copy a setup prompt. It asks your agent to validate the proposed setup and wait for approval before deployment. [Open the quickstart](https://japka.org/#quickstart)
-
-## What's new in 0.4.2
-
-This release changes four operator-facing behaviors.
-
-- Japka ignores `RILL_*` environment variables. Use the canonical names from `japka config list --json`. [Configuration review](docs/config-review.md)
-- The fixed upstream pool and `JAPKA_FIXED_UPSTREAM` are retired. Existing upstream routes use the general pooled HTTP(S) client. [Routing and load balancing](docs/routing.md)
-- HTTP/3 uses quiche with one default certificate on Linux, macOS and Windows. Named or managed certificates use HTTPS over HTTP/2 and HTTP/1.1, with no `Alt-Svc` header on fallback responses. [HTTPS guide](docs/edge.md)
-- Buffered, direct-file, and TLS HTTP/1.1 paths share a 64 KiB request-head limit and a 30-second deadline per body socket read. TLS retains separate 15-second head and idle keep-alive deadlines. [HTTP/1.1 request limits](docs/static-io.md#http11-request-limits)
 
 ## Install with Cargo
 
@@ -76,3 +64,7 @@ Japka 0.3.0 served 4 KiB HTTP/1.1 responses on native macOS with 64 concurrent u
 [Benchmark setup and raw measurements](https://japka.org/docs/performance/#native-macos-and-apple-containers)
 
 [Documentation](https://japka.org/docs/) · [Developer repository map](tools/README.md) · [MIT license](LICENSE)
+
+## Disclaimer
+
+Japka is in early development and may contain bugs or security vulnerabilities. Test your configuration in a staging environment before routing production traffic through it.

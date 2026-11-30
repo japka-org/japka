@@ -66,37 +66,21 @@ pub(super) fn has_unsafe_windows_segment(segment: &str) -> bool {
         return true;
     }
     let stem = segment
-        .trim_end_matches([' ', '.'])
         .split('.')
         .next()
-        .unwrap_or("");
+        .unwrap_or("")
+        .trim_end_matches(|c: char| c.is_ascii_whitespace() || c == '\u{b}')
+        .to_ascii_uppercase();
     matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "CONIN$"
-            | "CONOUT$"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            let mut chars = suffix.chars();
+            matches!(chars.next(), Some('0'..='9' | '¹' | '²' | '³')) && chars.next().is_none()
+        })
 }
 
 fn percent_decode_path(path: &str) -> Option<String> {
@@ -395,8 +379,12 @@ mod tests {
             "file:Zone.Identifier",
             "CON",
             "nul.txt",
+            "CON .txt",
+            "COM0",
             "COM1.log",
+            "com¹.txt",
             "lpt9 ",
+            "LPT²",
         ] {
             assert!(has_unsafe_windows_segment(bad), "{bad}");
         }

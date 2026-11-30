@@ -76,6 +76,15 @@ def main():
         os.utime(sibling, (fixed_time, fixed_time))
         settings = dict(os.environ, DOCUMENT_ROOT=directory)
         with launch([JAPKA], settings) as port, ThreadPoolExecutor(16) as clients:
+            connection = HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                connection.request("GET", "/docs?edition=2")
+                redirect = connection.getresponse()
+                assert redirect.status == 307
+                assert redirect.getheader("Location") == "/docs/?edition=2"
+            finally:
+                connection.close()
+
             def request(case):
                 method, path, headers, status, expected = case
                 connection = HTTPConnection("127.0.0.1", port, timeout=5)

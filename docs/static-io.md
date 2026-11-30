@@ -10,6 +10,7 @@ Japka opens files relative to the site's directory handle. Internal symlinks
 work, and symlinks escaping the site root and special files such as FIFOs
 return 404. Dotfiles (such as `.env` or `.git`) inside the root remain visible,
 so point `DOCUMENT_ROOT` and `sites[].root` at isolated static artifacts.
+Directory redirects add a trailing slash and keep the client on the same origin.
 
 ## Linux sendfile
 

@@ -3,7 +3,7 @@ use crate::error_page;
 use axum::{
     body::Body,
     extract::Request,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use std::{sync::Arc, time::SystemTime};
@@ -171,6 +171,17 @@ async fn serve_dir(mut files: StaticDir, mut req: Request) -> Response {
     files.oneshot(req).await.unwrap().into_response()
 }
 
+fn directory_location(uri: &Uri) -> header::HeaderValue {
+    // A directory redirect must stay on this origin. A leading `//` in a
+    // Location value would be interpreted as an authority by the client.
+    let path = uri.path().trim_start_matches('/');
+    let location = match uri.query() {
+        Some(query) => format!("/{path}/?{query}"),
+        None => format!("/{path}/"),
+    };
+    header::HeaderValue::from_str(&location).expect("directory redirect from a valid request URI")
+}
+
 pub(crate) async fn serve_static(
     root: Arc<StaticRoot>,
     files: Arc<StaticDir>,
@@ -201,8 +212,14 @@ pub(crate) async fn serve_static(
 
     // ServeDir retains file metadata on 206 and 416, so preconditions can
     // take precedence over the range result from the same file lookup.
+    let uri = req.uri().clone();
     let mut res = serve_dir((*files).clone(), req).await;
     match res.status() {
+        StatusCode::TEMPORARY_REDIRECT => {
+            res.headers_mut()
+                .insert(header::LOCATION, directory_location(&uri));
+            return res;
+        }
         StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => return error_page(res.status()),
         StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => {}
         _ => return res,
@@ -239,6 +256,13 @@ mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
 
+    #[test]
+    fn directory_location_keeps_path_and_query_on_the_request_origin() {
+        let uri = "http://docs.example/guide/start?edition=2".parse().unwrap();
+        assert_eq!(directory_location(&uri), "/guide/start/?edition=2");
+        let uri = "//guide/start?edition=2".parse().unwrap();
+        assert_eq!(directory_location(&uri), "/guide/start/?edition=2");
+    }
     #[test]
     fn precondition_follows_rfc9110_precedence_and_ignores_invalid_unmodified_since() {
         let modified = Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000));

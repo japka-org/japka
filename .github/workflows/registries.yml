@@ -1,5 +1,15 @@
 name: Publish to external registries
 on:
+  workflow_call:
+    inputs:
+      registry:
+        type: string
+        required: true
+    secrets:
+      CARGO_REGISTRY_TOKEN:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       registry:
@@ -14,11 +24,22 @@ permissions:
 
 jobs:
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.ref_name == github.event.repository.default_branch && inputs.registry == 'Docker Hub')
     runs-on: ubuntu-24.04
     steps:
+      - name: Select the published release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$GITHUB_REF_TYPE" != tag || "$tag" == "$GITHUB_REF_NAME" ]]
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
           persist-credentials: false
       - name: Verify release
         env:
@@ -27,7 +48,7 @@ jobs:
           set -eu
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
-          [[ "$latest" == "$GITHUB_REF_NAME" && "$latest" == "v$version" ]]
+          [[ "$latest" == "v$version" ]]
       - name: Install HTTP/3 build dependencies
         if: inputs.registry == 'crates.io'
         run: |
@@ -43,6 +64,7 @@ jobs:
       - name: Copy verified multi-platform image
         if: inputs.registry == 'Docker Hub'
         env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
@@ -60,6 +82,42 @@ jobs:
           digest=$(skopeo inspect --format '{{.Digest}}' "$src:latest")
           skopeo inspect --raw "$src@$digest" | jq -e '[.manifests[].platform.architecture] | contains(["amd64","arm64"])'
           revision=$(skopeo inspect "$src@$digest" | jq -er '.Labels["org.opencontainers.image.revision"]')
-          [[ "$revision" == "$GITHUB_SHA" ]]
-          skopeo copy --all --preserve-digests "$src@$digest" "$dst:latest"
-          [[ "$(skopeo inspect --format '{{.Digest}}' "$dst:latest")" == "$digest" ]]
+          [[ "$revision" == "$(git rev-parse HEAD)" ]]
+          for tag in "${RELEASE_TAG#v}" latest; do
+            skopeo copy --all --preserve-digests "$src@$digest" "$dst:$tag"
+            [[ "$(skopeo inspect --format '{{.Digest}}' "$dst:$tag")" == "$digest" ]]
+          done
+      - name: Update Docker Hub repository information
+        if: inputs.registry == 'Docker Hub'
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DESCRIPTION: Rust web server, reverse proxy, and load balancer.
+          OVERVIEW: |
+            # Japka
+
+            Japka serves static files and routes HTTP requests to healthy application backends. The image includes a sample site and supports Linux on AMD64 and ARM64.
+
+            ## Run the sample site
+
+            ```sh
+            docker run --rm -p 127.0.0.1:8080:8080 japka/japka
+            ```
+
+            Open <http://127.0.0.1:8080/>. To serve your own files, mount your site directory read-only at `/app/public`.
+
+            Use `latest` for the current release or pin a release by version, for example `japka/japka:0.4.3`. The latest image is also available from GHCR at `ghcr.io/japka-org/japka:latest`.
+
+            [Deployment guide](https://japka.org/docs/deployment/) | [Source and releases](https://github.com/japka-org/japka)
+        run: |
+          set -euo pipefail
+          api=https://hub.docker.com/v2
+          token=$(jq -nc '{identifier:env.DOCKERHUB_USERNAME,secret:env.DOCKERHUB_TOKEN}' |
+            curl -fsS --json @- "$api/auth/token" | jq -er .access_token)
+          echo "::add-mask::$token"
+          repo="$api/repositories/$DOCKERHUB_NAMESPACE/japka"
+          jq -nc '{description:env.DESCRIPTION,full_description:env.OVERVIEW}' |
+            curl -fsS -o /dev/null -X PATCH -H "Authorization: Bearer $token" --json @- "$repo/"
+          curl --fail-with-body -sS -X PATCH -H "Authorization: Bearer $token" \
+            --json '[{"slug":"web-servers","name":"Web servers"},{"slug":"networking","name":"Networking"}]' "$repo/categories/"

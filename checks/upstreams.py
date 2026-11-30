@@ -289,7 +289,7 @@ def cache(root):
         assert o.calls["/api/burst"] == 1
         assert len(burst("/api/burst-private")) == 8
         assert o.calls["/api/burst-private"] == 8
-        # A completed write invalidates any older in-flight cache fill.
+        # A successful write prevents an older GET for this target from refilling the cache.
         with ThreadPoolExecutor(1) as client:
             pending = client.submit(request, port, "/api/version")
             try:

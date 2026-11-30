@@ -1,5 +1,7 @@
 # Japka repository map
 
+For changes to Japka, use the [Rust development skill](../.agents/skills/rust-feature-development/SKILL.md) to trace and review the implementation and the [feature acceptance skill](../.agents/skills/japka-feature/SKILL.md) to check what clients and operators observe.
+
 From the checkout root, run the following command with Python 3 and the [Gortex CLI](https://github.com/zzet/gortex/releases) on your path. This workflow was tested with Gortex 0.64.11.
 
 ```sh
@@ -28,8 +30,8 @@ flowchart TD
     tls["TLS over TCP · edge::serve_tcp"] -->|HTTP/1.1| h1
     tls -->|HTTP/2 via ALPN| h2
     udp["QUIC over UDP"] --> h3["HTTP Kit HTTP/3 with quiche"]
-    h1 -->|eligible plaintext GET or HEAD| short["short_request"]
-    h1 -->|streaming, upgrades or TLS| full["HTTP Kit ServerConnection"]
+    h1 -->|eligible plaintext GET or HEAD with file regions or on the static listener| short["short_request"]
+    h1 -->|buffered primary listener, streaming requests, upgrades or TLS| full["HTTP Kit ServerConnection"]
     short --> plainapp["PlainApp::respond"]
     full -->|plaintext| plainapp
     full -->|HTTPS| router["Axum router and configured middleware"]
@@ -44,3 +46,5 @@ flowchart TD
 ```
 
 The diagram follows normal application requests. The router and dispatch can also return redirects, reject a request or apply host policy before serving content.
+
+CI starts its own TLS listener with `python3 checks/edge_routing.py --http3`. To check HTTP framing against an existing loopback fixture with a certificate for `localhost`, use `python3 checks/edge.py --port "$port" --ca "$ca" --path /index.html --file public/index.html`. The fixture must serve that file. The client uses curl with HTTP/2 support, curl_cffi with HTTP/3 support, and aioquic. [Standalone client](../checks/edge.py)

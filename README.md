@@ -26,8 +26,10 @@ Try the [sample site](https://japka.org/docs/deployment/#install-with-cargo) or 
 
 ## Run with Docker
 
+Run the image from [Docker Hub](https://hub.docker.com/r/japka/japka), or use `ghcr.io/japka-org/japka:latest` to pull from GitHub Container Registry (GHCR).
+
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/japka-org/japka:latest
+docker run --rm -p 127.0.0.1:8080:8080 japka/japka
 ```
 
 Open <http://127.0.0.1:8080/> for the bundled site. [Mount your own site](https://japka.org/docs/deployment/#serve-your-own-site) · [Deploy to Kubernetes](https://japka.org/docs/deployment/#kubernetes)
@@ -61,9 +63,9 @@ Japka 0.3.0 served 4 KiB HTTP/1.1 responses on native macOS with 64 concurrent u
 | Static file GET | 139,020 | 0.564 ms |
 | Proxy GET | 76,033 | 0.988 ms |
 
-[Benchmark setup and raw measurements](https://japka.org/docs/performance/#native-macos-and-apple-containers)
+[Benchmark setup and raw measurements](https://japka.org/docs/performance/#native-macos-and-apple-containers) · [Memory and hit rates for concurrent proxy cache misses](docs/performance.md#memory-used-by-pending-cache-misses)
 
-[Documentation](https://japka.org/docs/) · [Developer repository map](tools/README.md) · [MIT license](LICENSE)
+[Documentation](https://japka.org/docs/) · [Contributor skills and repository map](tools/README.md) · [MIT license](LICENSE)
 
 ## Disclaimer
 

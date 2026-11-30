@@ -174,6 +174,7 @@ pub fn load(
     policy: &policy::Policies,
     settings: &config::PoolSettings,
     start_probes: bool,
+    mut tls: Option<http_kit_tls::rustls::ClientConfig>,
 ) -> io::Result<Vec<Route>> {
     let health = settings.health();
     let mut routes = Vec::new();
@@ -218,7 +219,7 @@ pub fn load(
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let client = upstream::Transport::new(&servers)?;
+        let client = upstream::Transport::new(&servers, &mut tls)?;
         let healthy = if health.is_some() {
             (0..servers.len()).map(|_| true.into()).collect()
         } else {

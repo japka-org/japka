@@ -181,17 +181,17 @@ impl Transport {
         Ok(tls)
     }
 
-    pub fn validate_env() -> io::Result<()> {
+    pub fn explicit_tls_config() -> io::Result<Option<rustls::ClientConfig>> {
         if env::var_os("JAPKA_UPSTREAM_CA").is_some()
             || env::var_os("JAPKA_UPSTREAM_CERT").is_some()
             || env::var_os("JAPKA_UPSTREAM_KEY").is_some()
         {
-            let _ = Self::build_tls_config()?;
+            return Self::build_tls_config().map(Some);
         }
-        Ok(())
+        Ok(None)
     }
 
-    pub fn new(peers: &[Endpoint]) -> io::Result<Self> {
+    pub fn new(peers: &[Endpoint], tls: &mut Option<rustls::ClientConfig>) -> io::Result<Self> {
         let mut builder = Client::builder(TokioExecutor::new());
         builder
             .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
@@ -203,9 +203,12 @@ impl Transport {
             return Ok(Self::Plain(builder.build(http)));
         }
         http.enforce_http(false);
-        let tls = Self::build_tls_config()?;
+        let tls = match tls {
+            Some(config) => config,
+            None => tls.insert(Self::build_tls_config()?),
+        };
         let connector = HttpsConnectorBuilder::new()
-            .with_tls_config(tls)
+            .with_tls_config(tls.clone())
             .https_or_http()
             .enable_http1()
             .wrap_connector(http);
@@ -338,7 +341,7 @@ mod tests {
     #[tokio::test]
     async fn send_rejects_a_target_without_a_path_before_sending() {
         let peer = Endpoint::parse("127.0.0.1:80").unwrap();
-        let transport = Transport::new(std::slice::from_ref(&peer)).unwrap();
+        let transport = Transport::new(std::slice::from_ref(&peer), &mut None).unwrap();
         let req = Request::builder()
             .uri("incoming.example:80")
             .body(Body::empty())
@@ -352,7 +355,7 @@ mod tests {
     async fn send_observes_the_supplied_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer = Endpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
-        let transport = Transport::new(std::slice::from_ref(&peer)).unwrap();
+        let transport = Transport::new(std::slice::from_ref(&peer), &mut None).unwrap();
         let req = Request::builder()
             .uri("/item?x=1&x=2")
             .body(Body::empty())

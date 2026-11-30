@@ -224,50 +224,53 @@ async fn forward_tcp(mut client: TcpStream, upstream: SocketAddr) -> io::Result<
     Ok(())
 }
 
-fn reap_udp_sessions(
-    sessions: &mut JoinSet<SocketAddr>,
-    clients: &mut HashMap<SocketAddr, mpsc::Sender<Vec<u8>>>,
-    per_ip: &mut HashMap<IpAddr, usize>,
-) {
-    while let Some(result) = sessions.try_join_next() {
-        if let Ok(peer) = result
-            && clients.get(&peer).is_some_and(mpsc::Sender::is_closed)
-        {
-            clients.remove(&peer);
+#[derive(Default)]
+struct UdpClients {
+    peers: HashMap<SocketAddr, mpsc::Sender<Vec<u8>>>,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+impl UdpClients {
+    fn remove_closed(&mut self, peer: SocketAddr) {
+        // A late completion can arrive after this peer has opened a new session.
+        if self.peers.get(&peer).is_some_and(mpsc::Sender::is_closed) {
+            self.peers.remove(&peer);
             let ip = peer.ip().to_canonical();
-            if let Some(count) = per_ip.get_mut(&ip) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    per_ip.remove(&ip);
+            let count = self.per_ip.get_mut(&ip).expect("registered UDP peer");
+            *count -= 1;
+            if *count == 0 {
+                self.per_ip.remove(&ip);
+            }
+        }
+    }
+
+    fn reap(&mut self, result: Result<SocketAddr, tokio::task::JoinError>) {
+        match result {
+            Ok(peer) => self.remove_closed(peer),
+            Err(_) => {
+                // A task that panicked or was cancelled cannot return its peer.
+                let closed: Vec<_> = self
+                    .peers
+                    .iter()
+                    .filter_map(|(&peer, sender)| sender.is_closed().then_some(peer))
+                    .collect();
+                for peer in closed {
+                    self.remove_closed(peer);
                 }
             }
         }
     }
-    clients.retain(|peer, sender| {
-        if sender.is_closed() {
-            let ip = peer.ip().to_canonical();
-            if let Some(count) = per_ip.get_mut(&ip) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    per_ip.remove(&ip);
-                }
-            }
-            false
-        } else {
-            true
-        }
-    });
 }
 
 async fn serve_udp(socket: UdpSocket, pool: Arc<Pool>) -> io::Result<()> {
     let socket = Arc::new(socket);
     let mut buffer = vec![0; UDP_BUFFER_SIZE];
     let mut sessions = JoinSet::new();
-    let mut clients: HashMap<SocketAddr, mpsc::Sender<Vec<u8>>> = HashMap::new();
-    let mut per_ip: HashMap<IpAddr, usize> = HashMap::new();
+    let mut clients = UdpClients::default();
     loop {
-        reap_udp_sessions(&mut sessions, &mut clients, &mut per_ip);
         tokio::select! {
+            biased;
+            Some(result) = sessions.join_next(), if !sessions.is_empty() => clients.reap(result),
             result = socket.recv_from(&mut buffer) => {
                 let (size, peer) = match result {
                     Ok(received) => received,
@@ -278,9 +281,10 @@ async fn serve_udp(socket: UdpSocket, pool: Arc<Pool>) -> io::Result<()> {
                         continue;
                     }
                 };
-                if clients.get(&peer).is_none_or(mpsc::Sender::is_closed) {
+                if clients.peers.get(&peer).is_none_or(mpsc::Sender::is_closed) {
+                    clients.remove_closed(peer);
                     let ip = peer.ip().to_canonical();
-                    let ip_sessions = per_ip.get(&ip).copied().unwrap_or(0);
+                    let ip_sessions = clients.per_ip.get(&ip).copied().unwrap_or(0);
                     if sessions.len() < UDP_SESSION_LIMIT && ip_sessions < UDP_PER_IP_LIMIT {
                         let (sender, receiver) = mpsc::channel(UDP_QUEUE_LIMIT);
                         let lease = pool.acquire();
@@ -293,27 +297,12 @@ async fn serve_udp(socket: UdpSocket, pool: Arc<Pool>) -> io::Result<()> {
                             drop(lease);
                             peer
                         });
-                        if clients.insert(peer, sender).is_none() {
-                            *per_ip.entry(ip).or_insert(0) += 1;
-                        }
+                        clients.peers.insert(peer, sender);
+                        *clients.per_ip.entry(ip).or_insert(0) += 1;
                     }
                 }
-                if let Some(permit) = clients.get(&peer).and_then(|sender| sender.try_reserve().ok()) {
+                if let Some(permit) = clients.peers.get(&peer).and_then(|sender| sender.try_reserve().ok()) {
                     permit.send(buffer[..size].to_vec());
-                }
-            }
-            Some(result) = sessions.join_next(), if !sessions.is_empty() => {
-                if let Ok(peer) = result
-                    && clients.get(&peer).is_some_and(mpsc::Sender::is_closed)
-                {
-                    clients.remove(&peer);
-                    let ip = peer.ip().to_canonical();
-                    if let Some(count) = per_ip.get_mut(&ip) {
-                        *count = count.saturating_sub(1);
-                        if *count == 0 {
-                            per_ip.remove(&ip);
-                        }
-                    }
                 }
             }
         }
@@ -353,5 +342,43 @@ async fn forward_udp(
             }
             _ = &mut idle => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn udp_cleanup_keeps_replacement_sessions_and_releases_closed_slots() {
+        let first = SocketAddr::from(([127, 0, 0, 1], 1000));
+        let second = SocketAddr::new(first.ip(), 2000);
+        let (first_tx, first_rx) = mpsc::channel(1);
+        let (second_tx, second_rx) = mpsc::channel(1);
+        let mut clients = UdpClients {
+            peers: HashMap::from([(first, first_tx), (second, second_tx)]),
+            per_ip: HashMap::from([(first.ip(), 2)]),
+        };
+
+        // Simulate a completion delivered after the peer already has a new channel.
+        clients.reap(Ok(first));
+        assert_eq!(clients.peers.len(), 2);
+        assert_eq!(clients.per_ip[&first.ip()], 2);
+
+        let task = tokio::spawn(async move {
+            let _receiver = second_rx;
+            std::future::pending::<SocketAddr>().await
+        });
+        task.abort();
+        clients.reap(task.await);
+        assert!(clients.peers.contains_key(&first));
+        assert!(!clients.peers.contains_key(&second));
+        assert_eq!(clients.per_ip[&first.ip()], 1);
+
+        drop(first_rx);
+        clients.reap(Ok(first));
+        clients.reap(Ok(first));
+        assert!(clients.peers.is_empty());
+        assert!(clients.per_ip.is_empty());
     }
 }

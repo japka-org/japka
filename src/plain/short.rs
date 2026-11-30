@@ -82,7 +82,8 @@ async fn send_response<W: Write + http_kit_io::SendFile>(
         &mut headers,
     )
     .map_err(io::Error::other)?;
-    let mut chunks = vec![headers.freeze()];
+    let mut chunks = Vec::with_capacity(2);
+    chunks.push(headers.freeze());
     if plan.encoder.sends_body() {
         if let Some(file) = file {
             let (file, offset, len) = file.into_parts();

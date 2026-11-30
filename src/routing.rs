@@ -20,6 +20,10 @@ pub struct Definition {
     /// Retry eligible reads on another peer after a connection failure.
     #[serde(default)]
     failover: bool,
+    /// Send the validated incoming authority as Host, falling back to the selected upstream's
+    /// authority when the request has none.
+    #[serde(default)]
+    preserve_host: bool,
 }
 
 pub struct Route {
@@ -41,6 +45,7 @@ impl Route {
                 .map(|s| format!("{}://{}", s.scheme, s.authority))
                 .collect(),
             failover: self.pool.failover,
+            preserve_host: self.pool.preserve_host,
         }
     }
 }
@@ -71,6 +76,7 @@ pub fn from_env() -> io::Result<Vec<Definition>> {
                 host: None,
                 prefix: "/api/".into(),
                 failover: false,
+                preserve_host: false,
                 upstreams,
             });
         }
@@ -235,6 +241,7 @@ pub fn load(
             pool: Arc::new(Pool {
                 servers,
                 failover: d.failover,
+                preserve_host: d.preserve_host,
                 active,
                 policy: policy.clone(),
                 next: AtomicUsize::new(0),
@@ -279,8 +286,16 @@ fn parse_clean_authority(raw: &str) -> Option<Authority> {
         return None;
     }
     let authority: Authority = raw.parse().ok()?;
-    if authority.host().is_empty() {
+    let host = authority.host();
+    if host.is_empty() {
         return None;
+    }
+    let suffix = &raw[host.len()..];
+    if !suffix.is_empty() {
+        let port = suffix.strip_prefix(':')?;
+        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+            return None;
+        }
     }
     Some(authority)
 }
@@ -379,5 +394,15 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(validate_host(&mismatch), Err(StatusCode::BAD_REQUEST));
+    }
+
+    #[test]
+    fn request_authority_preserves_valid_ports_and_rejects_malformed_ones() {
+        for value in ["public.example:8443", "[::1]", "[::1]:8080"] {
+            assert_eq!(parse_clean_authority(value).unwrap().as_str(), value);
+        }
+        for value in ["host:", "host:port", "host:+80", "host:65536", "[::1]:bad"] {
+            assert!(parse_clean_authority(value).is_none(), "{value}");
+        }
     }
 }

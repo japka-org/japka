@@ -39,6 +39,11 @@ if os.name == "nt" and "JAPKA" not in os.environ:
 class EdgeOrigin(Origin):
     protocol_version = "HTTP/1.1"
 
+    def end_headers(self):
+        if self.path == RELOAD_ROUTE:
+            self.send_header("X-Upstream-Host", self.headers["Host"])
+        super().end_headers()
+
     def do_GET(self):
         if self.path == IP_POLICY_ROUTE:
             self.server.h3_policy_requests.put(self.path)
@@ -129,6 +134,7 @@ async def check_h3(port, hostname, cert, release=None, *, route=False, before_re
             if route:
                 headers, body, _ = await client.request(port, RELOAD_ROUTE)
                 assert (headers[b":status"], body) == (b"200", f"healthy {RELOAD_ROUTE}".encode())
+                assert headers[b"x-upstream-host"] == f"{hostname}:{port}".encode(), headers
 
 
 async def check_h3_routes_reload(proc, log, path, config, port, cert, upstream):
@@ -139,13 +145,15 @@ async def check_h3_routes_reload(proc, log, path, config, port, cert, upstream):
             headers, _, _ = await client.request(port, RELOAD_ROUTE)
             assert headers[b":status"] == b"404", headers
             config["routes"] = [
-                {"prefix": prefix, "upstreams": [upstream]} for prefix in ("/api/", "/h3-reload/")
+                {"prefix": "/api/", "upstreams": [upstream]},
+                {"prefix": "/h3-reload/", "upstreams": [upstream], "preserve_host": True},
             ]
             publish(path, config)
             offset = log.stat().st_size
             await asyncio.to_thread(reload, proc, log, b"configuration reloaded")
             headers, body, _ = await client.request(port, RELOAD_ROUTE)
             assert (headers[b":status"], body) == (b"200", f"healthy {RELOAD_ROUTE}".encode())
+            assert headers[b"x-upstream-host"] == f"default.test:{port}".encode(), headers
             changes = log.read_bytes()[offset:]
             assert QUICHE_H3 not in changes and QUICHE_DRAIN not in changes, changes
 
@@ -172,7 +180,7 @@ def h2_connection(port, cert, hostname):
             def get(path):
                 stream = protocol.get_next_available_stream_id()
                 protocol.send_headers(stream, [
-                    (":method", "GET"), (":scheme", "https"), (":authority", hostname), (":path", path),
+                    (":method", "GET"), (":scheme", "https"), (":authority", f"{hostname}:{port}"), (":path", path),
                 ], end_stream=True)
                 client.sendall(protocol.data_to_send())
                 headers, body = None, bytearray()
@@ -365,6 +373,9 @@ def check_default_h3(root, backend, *, file_config=False, smoke=False):
                 named = certificate(root, "file-added-name", "site.test")
                 # Keep this exact connection open through every transition.
                 with h2_connection(secure, root / rotated["cert"], "default.test") as get:
+                    headers, body = get(RELOAD_ROUTE)
+                    assert (dict(headers)[":status"], body) == ("200", f"healthy {RELOAD_ROUTE}".encode())
+                    assert dict(headers)["x-upstream-host"] == f"default.test:{secure}", headers
                     check_h2_alt_svc(get, secure)
                     def use_named():
                         config["tls"]["hosts"] = [dict(named, host="site.test")]

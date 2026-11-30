@@ -32,6 +32,8 @@ class Backend(BaseHTTPRequestHandler):
             assert release.wait(8), "timed out waiting to release GET"
         if self.path == "/api/oversized":
             body *= 30
+        if self.path == "/api/slow-origin" and attempt == 1:
+            time.sleep(1.1)
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(body)))
@@ -49,6 +51,8 @@ class Backend(BaseHTTPRequestHandler):
             self.send_header("Vary", "Authorization")
         if self.path == "/api/stale":
             self.send_header("Age", "61")
+        if self.path == "/api/slow-origin":
+            self.send_header("Age", "59")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -86,7 +90,7 @@ def cache_checks(root, backend):
         status, headers, first = request(port, path)
         assert status == 200 and "age" not in headers
         status, headers, hit = request(port, path)
-        assert status == 200 and headers["age"] == "0" and first == hit
+        assert status == 200 and 0 <= int(headers["age"]) < 10 and first == hit
         assert backend.RequestHandlerClass.calls[path] == 1
         assert request(port, "/api/public?second")[2] == first
         assert request(port, path, headers={"Host": "distinct.test"})[2] != first
@@ -110,6 +114,13 @@ def cache_checks(root, backend):
             path = f"/api/{name}"
             assert request(port, path)[2] != request(port, path)[2], name
 
+        path = "/api/slow-origin"
+        status, _, first = request(port, path)
+        assert status == 200
+        status, _, second = request(port, path)
+        assert status == 200 and first != second, "upstream delay exhausted the remaining max-age"
+        assert backend.RequestHandlerClass.calls[path] == 2
+
         shared = request(port, "/api/shared")[2]
         assert request(port, "/api/shared")[2] == shared
         expiring = request(port, "/api/expires")[2]
@@ -130,7 +141,7 @@ def cache_checks(root, backend):
         status, headers, compressed = request(port, path, headers=gzip_headers)
         assert status == 200 and gzip.decompress(compressed).endswith(PLAIN)
         status, headers, hit = request(port, path, headers=gzip_headers)
-        assert status == 200 and headers["age"] == "0" and compressed == hit
+        assert status == 200 and 0 <= int(headers["age"]) < 10 and compressed == hit
 
 
 def inflight_cache_checks(root, backend):
@@ -209,7 +220,7 @@ def access_checks(root, backend):
         assert request(port)[0] == 403
     with running(root, backend, JAPKA_STATIC_LISTEN=second_listener, RATE_LIMIT="2", CACHE_TTL="10") as port:
         assert request(port, "/api/limited")[0] == 200
-        assert request(port, "/api/limited")[1]["age"] == "0"
+        assert 0 <= int(request(port, "/api/limited")[1]["age"]) < 10
         status, headers, _ = request(port)
         assert status == 429 and headers["retry-after"] == "1"
         assert request(v6_port, host="::1")[0] == 200

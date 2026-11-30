@@ -94,6 +94,7 @@ struct Flight {
 pub struct PendingCacheKey {
     cache: Arc<Cache>,
     key: Arc<CacheKey>,
+    requested: Instant,
 }
 
 impl Drop for PendingCacheKey {
@@ -123,7 +124,7 @@ struct CacheKey {
 struct Entry {
     inserted: Instant,
     ttl: Duration,
-    initial_age: u64,
+    initial_age: Duration,
     headers: HeaderMap,
     body: Bytes,
 }
@@ -318,6 +319,7 @@ impl Policies {
         Lookup::Miss(Some(PendingCacheKey {
             cache: cache.clone(),
             key,
+            requested: Instant::now(),
         }))
     }
 
@@ -329,13 +331,14 @@ impl Policies {
         let (Some(cache), Some(pending)) = (&self.cache, pending) else {
             return response;
         };
-        let Some((ttl, initial_age)) = cache_freshness(&response, cache.ttl) else {
+        let inserted = Instant::now();
+        let response_delay = inserted.duration_since(pending.requested);
+        let Some((ttl, initial_age)) = cache_freshness(&response, cache.ttl, response_delay) else {
             return response;
         };
         let Ok(permit) = cache.fills.clone().try_acquire_owned() else {
             return response;
         };
-        let inserted = Instant::now();
         let (parts, mut body) = response.into_parts();
         let length = body.size_hint().exact().unwrap() as usize;
         let headers = owned_headers(&parts.headers);
@@ -422,7 +425,7 @@ impl CacheState {
         *response.headers_mut() = entry.headers.clone();
         response.headers_mut().insert(
             header::AGE,
-            HeaderValue::from(entry.initial_age.saturating_add(elapsed.as_secs())),
+            HeaderValue::from(entry.initial_age.saturating_add(elapsed).as_secs()),
         );
         Some(response)
     }
@@ -515,7 +518,11 @@ fn metadata_size(headers: &HeaderMap) -> usize {
         .sum()
 }
 
-fn cache_freshness(response: &Response, cap: u64) -> Option<(Duration, u64)> {
+fn cache_freshness(
+    response: &Response,
+    cap: u64,
+    response_delay: Duration,
+) -> Option<(Duration, Duration)> {
     let headers = response.headers();
     if response.status() != StatusCode::OK
         || !(1..=MAX_BODY as u64).contains(&response.body().size_hint().exact()?)
@@ -570,23 +577,20 @@ fn cache_freshness(response: &Response, cap: u64) -> Option<(Duration, u64)> {
         return None;
     }
 
-    let mut initial_age = match headers.get(header::AGE) {
+    let age = match headers.get(header::AGE) {
         Some(value) => value.to_str().ok()?.parse::<u64>().ok()?,
         None => 0,
     };
+    let mut initial_age = Duration::from_secs(age).saturating_add(response_delay);
     if let Some(date) = headers.get(header::DATE) {
         let date = httpdate::parse_http_date(date.to_str().ok()?).ok()?;
-        let apparent = SystemTime::now()
-            .duration_since(date)
-            .unwrap_or_default()
-            .as_secs();
+        let apparent = SystemTime::now().duration_since(date).unwrap_or_default();
         initial_age = initial_age.max(apparent);
     }
-    let remaining = shared_max_age
-        .or(max_age)?
+    let remaining = Duration::from_secs(shared_max_age.or(max_age)?)
         .saturating_sub(initial_age)
-        .min(cap);
-    (remaining > 0).then(|| (Duration::from_secs(remaining), initial_age))
+        .min(Duration::from_secs(cap));
+    (!remaining.is_zero()).then_some((remaining, initial_age))
 }
 
 fn normalized_target(uri: &axum::http::Uri) -> Option<String> {

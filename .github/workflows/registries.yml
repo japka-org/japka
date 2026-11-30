@@ -1,5 +1,15 @@
 name: Publish to external registries
 on:
+  workflow_call:
+    inputs:
+      registry:
+        type: string
+        required: true
+    secrets:
+      CARGO_REGISTRY_TOKEN:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       registry:

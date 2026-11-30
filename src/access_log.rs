@@ -18,6 +18,9 @@ use std::{
 #[derive(Clone)]
 pub struct Enabled;
 
+#[derive(Clone)]
+pub struct UpstreamTlsError(pub &'static str);
+
 const LOG_QUEUE_CAPACITY: usize = 4096;
 
 enum LogMessage {
@@ -105,12 +108,15 @@ async fn record(mut req: Request, next: Next) -> Response {
         .map(|v| v.0.ip().to_canonical());
     req.extensions_mut().insert(Enabled);
     let response = next.run(req).await;
-    let record = serde_json::json!({
+    let mut record = serde_json::json!({
         "event": "access", "unix_ms": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
         "method": method.as_str(), "path": uri.path(), "host": host.as_ref().map(Authority::host),
         "client_ip": peer, "status": response.status().as_u16(), "header_latency_us": start.elapsed().as_micros() as u64,
         "upstream": response.extensions().get::<Authority>().map(Authority::as_str),
     });
+    if let Some(error) = response.extensions().get::<UpstreamTlsError>() {
+        record["upstream_tls_error"] = serde_json::Value::from(error.0);
+    }
     let _ = writer().try_send(LogMessage::Line(record.to_string()));
     response
 }

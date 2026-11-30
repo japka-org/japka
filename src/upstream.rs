@@ -6,7 +6,7 @@ use http_kit_tls::rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
 use hyper_rustls::{ConfigBuilderExt, HttpsConnector, HttpsConnectorBuilder};
-use std::sync::atomic::AtomicBool;
+use std::{error::Error, sync::atomic::AtomicBool};
 use tokio::time::{Instant, timeout_at};
 
 pub struct Endpoint {
@@ -42,18 +42,62 @@ impl Endpoint {
 
 pub enum RequestError {
     InvalidUri,
-    Connect,
-    Exchange,
+    Connect(hyper_util::client::legacy::Error),
+    Exchange(hyper_util::client::legacy::Error),
     Timeout,
 }
 
 impl From<hyper_util::client::legacy::Error> for RequestError {
     fn from(value: hyper_util::client::legacy::Error) -> Self {
         if value.is_connect() {
-            Self::Connect
+            Self::Connect(value)
         } else {
-            Self::Exchange
+            Self::Exchange(value)
         }
+    }
+}
+
+pub fn tls_diagnostic(mut error: &(dyn Error + 'static)) -> Option<&'static str> {
+    use rustls::{AlertDescription, CertificateError};
+
+    loop {
+        if let Some(error) = error.downcast_ref::<rustls::Error>() {
+            return Some(match error {
+                rustls::Error::InvalidCertificate(certificate) => match certificate {
+                    CertificateError::UnknownIssuer => "certificate issuer is not trusted",
+                    CertificateError::NotValidForName
+                    | CertificateError::NotValidForNameContext { .. } => {
+                        "certificate does not match the upstream hostname"
+                    }
+                    CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
+                        "certificate has expired"
+                    }
+                    CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
+                        "certificate is not yet valid"
+                    }
+                    CertificateError::Revoked => "certificate has been revoked",
+                    _ => "certificate verification failed",
+                },
+                rustls::Error::AlertReceived(AlertDescription::CertificateRequired) => {
+                    "upstream requires a client certificate"
+                }
+                rustls::Error::AlertReceived(AlertDescription::UnknownCA) => {
+                    "upstream does not trust the client certificate issuer"
+                }
+                rustls::Error::AlertReceived(AlertDescription::BadCertificate) => {
+                    "upstream rejected the client certificate"
+                }
+                rustls::Error::AlertReceived(_) => "upstream sent a TLS alert",
+                rustls::Error::PeerIncompatible(_) => "upstream TLS settings are incompatible",
+                _ => "upstream TLS connection failed",
+            });
+        }
+        // io::Error's source can skip over its wrapped error. Inspect the inner error directly.
+        error = error
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .map(|inner| inner as &dyn Error)
+            .or_else(|| error.source())?;
     }
 }
 

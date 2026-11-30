@@ -195,7 +195,7 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let result = loop {
         let result = pool.client.send(&pool.servers[index], req, deadline).await;
-        if matches!(&result, Err(upstream::RequestError::Connect))
+        if matches!(&result, Err(upstream::RequestError::Connect(_)))
             && let Some(next_request) = retry.take()
             && let Some((next_index, next_lease)) = pool.select(Some(index))
         {
@@ -232,8 +232,14 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
             pool.policy.cache_response(cache_key, response).await
         }
         Err(upstream::RequestError::InvalidUri) => return error_page(StatusCode::BAD_REQUEST),
-        Err(upstream::RequestError::Connect | upstream::RequestError::Exchange) => {
-            error_page(StatusCode::BAD_GATEWAY)
+        Err(upstream::RequestError::Connect(error) | upstream::RequestError::Exchange(error)) => {
+            let mut response = error_page(StatusCode::BAD_GATEWAY);
+            if logging && let Some(reason) = upstream::tls_diagnostic(&error) {
+                response
+                    .extensions_mut()
+                    .insert(access_log::UpstreamTlsError(reason));
+            }
+            response
         }
         Err(upstream::RequestError::Timeout) => error_page(StatusCode::GATEWAY_TIMEOUT),
     };

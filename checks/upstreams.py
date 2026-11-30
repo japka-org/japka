@@ -47,6 +47,14 @@ class Origin(BaseHTTPRequestHandler):
             assert self.server.release.wait(5)
         self.wfile.write(body)
 
+    def do_OPTIONS(self):
+        self.server.calls[self.path] += 1
+        body = self.headers["Max-Forwards"].encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         self.server.version = b"new"
         self.send_response(204)
@@ -183,6 +191,7 @@ def preserve_host(root):
         routes = [
             {"prefix": "/api/", "upstreams": peers, "failover": True, "preserve_host": True},
             {"host": "app.example", "prefix": "/api/internal/", "upstreams": peers, "failover": True},
+            {"prefix": "/api/options/", "upstreams": [peer]},
         ]
         public = "app.example:8443"
         with start(root, "", JAPKA_ROUTES=json.dumps(routes)) as port:
@@ -194,6 +203,12 @@ def preserve_host(root):
             assert o.hosts[path] == [public], o.hosts
             status, _, via = request(port, "/api/via", headers={"Via": "1.1 edge"})
             assert status == 200 and via.startswith(b"1.1 edge, 1.1 japka-"), via
+
+            options = "/api/options/"
+            assert request(port, options, method="OPTIONS", headers={"Max-Forwards": "2"})[2] == b"1"
+            assert request(port, options, method="OPTIONS", headers={"Max-Forwards": "0"})[0] == 204
+            assert request(port, options, method="TRACE", headers={"Max-Forwards": "0"})[0] == 501
+            assert o.calls[options] == 1
 
             path = "/api/internal/item"
             status, _, body = request(port, path, headers={"Host": public})

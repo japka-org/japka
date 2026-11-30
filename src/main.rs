@@ -234,6 +234,11 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
     if let Err(status) = proxy_hops::check_via(req.headers()) {
         return error_page(status);
     }
+    let max_forwards = match proxy_hops::next_max_forwards(req.method(), req.headers()) {
+        Ok(value) => value,
+        Err(StatusCode::NO_CONTENT) => return StatusCode::NO_CONTENT.into_response(),
+        Err(status) => return error_page(status),
+    };
     let client_version = req.version();
     *req.version_mut() = axum::http::Version::HTTP_11;
     let bypass_cache = strip_hop_headers(req.headers_mut());
@@ -264,6 +269,9 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
         return error_page(StatusCode::SERVICE_UNAVAILABLE);
     };
     proxy_hops::append_via(req.headers_mut(), client_version);
+    if let Some(value) = max_forwards {
+        req.headers_mut().insert(header::MAX_FORWARDS, value);
+    }
     let logging = req.extensions().get::<access_log::Enabled>().is_some();
     let replayable = pool.failover
         && pool.servers.len() > 1

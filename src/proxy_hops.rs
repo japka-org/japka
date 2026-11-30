@@ -1,5 +1,5 @@
 //! HTTP intermediary controls applied before forwarding a proxy request.
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Version, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Version, header};
 use std::{
     hash::{BuildHasher, RandomState},
     sync::LazyLock,
@@ -65,6 +65,33 @@ pub(super) fn append_via(headers: &mut HeaderMap, version: Version) {
         _ => 2,
     };
     headers.append(header::VIA, VIA.fields[index].clone());
+}
+
+// A status means this hop is the final recipient.
+pub(super) fn next_max_forwards(
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<Option<HeaderValue>, StatusCode> {
+    if !matches!(*method, Method::TRACE | Method::OPTIONS) {
+        return Ok(None);
+    }
+    let mut values = headers.get_all(header::MAX_FORWARDS).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let digits = value.as_bytes();
+    if values.next().is_some() || digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let count = value.to_str().unwrap().parse::<u64>().unwrap_or(u64::MAX);
+    if count == 0 {
+        return Err(if *method == Method::OPTIONS {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::NOT_IMPLEMENTED
+        });
+    }
+    Ok(Some(HeaderValue::from((count - 1).min(255))))
 }
 
 #[cfg(test)]

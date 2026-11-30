@@ -26,8 +26,10 @@ Try the [sample site](https://japka.org/docs/deployment/#install-with-cargo) or 
 
 ## Run with Docker
 
+Run the image from [Docker Hub](https://hub.docker.com/r/japka/japka), or use `ghcr.io/japka-org/japka:latest` to pull from GitHub Container Registry (GHCR).
+
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/japka-org/japka:latest
+docker run --rm -p 127.0.0.1:8080:8080 japka/japka
 ```
 
 Open <http://127.0.0.1:8080/> for the bundled site. [Mount your own site](https://japka.org/docs/deployment/#serve-your-own-site) · [Deploy to Kubernetes](https://japka.org/docs/deployment/#kubernetes)

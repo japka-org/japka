@@ -41,10 +41,10 @@ Japka serves `./public` by default. Set `DOCUMENT_ROOT` to change the site direc
 
 ## Docker
 
-The published image includes a sample site and supports Linux AMD64 and ARM64. This command exposes it on port 8080 on your machine.
+The published image includes a sample site and supports Linux AMD64 and ARM64. The command below pulls from [Docker Hub](https://hub.docker.com/r/japka/japka) and serves the site on port 8080. To pull from GitHub Container Registry (GHCR), use `ghcr.io/japka-org/japka:latest` as the image name.
 
 ```sh
-docker run --rm --name japka -p 127.0.0.1:8080:8080 ghcr.io/japka-org/japka:latest
+docker run --rm --name japka -p 127.0.0.1:8080:8080 japka/japka
 ```
 
 In a second terminal, run `curl --fail http://127.0.0.1:8080/`. Look for **Japka is running** in the response. Run `docker stop japka` before starting another example on the same port.
@@ -74,7 +74,7 @@ To start the server, keep the mounts and environment, add `-p 127.0.0.1:8080:808
 
 ## Kubernetes
 
-The [Kubernetes manifest](../deploy/kubernetes.yaml) runs two replicas of the published Japka image and exposes a ClusterIP Service on TCP port 8080. You need `kubectl` and a cluster whose nodes can pull the GHCR image. Download the manifest to your deployment directory and check which cluster you are targeting.
+The [Kubernetes manifest](../deploy/kubernetes.yaml) runs two replicas of the published Japka image and exposes a ClusterIP Service on TCP port 8080. You need `kubectl` and a cluster whose nodes can pull the GHCR image specified in the manifest. To use Docker Hub, set the Japka container’s `image` to `japka/japka` in your copy of the manifest. Download the manifest to your deployment directory and check which cluster you are targeting.
 
 ```sh
 curl -fL -o kubernetes.yaml https://raw.githubusercontent.com/japka-org/japka/main/deploy/kubernetes.yaml

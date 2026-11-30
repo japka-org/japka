@@ -18,10 +18,10 @@ const methods = [
   },
   {
     name: "Docker",
-    prerequisite: "With Docker running on your machine",
+    prerequisite: "Start Docker, then run the Docker Hub image below. For GHCR, use ghcr.io/japka-org/japka:latest.",
     commands: [
       "docker run --rm -p 127.0.0.1:8080:8080 \\",
-      "  ghcr.io/japka-org/japka:latest",
+      "  japka/japka",
     ],
     result: "HTML containing “Japka is running”",
   },

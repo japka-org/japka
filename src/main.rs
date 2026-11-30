@@ -8,6 +8,7 @@ mod plain;
 mod transmitfile;
 
 mod policy;
+mod proxy_hops;
 mod reload;
 mod routing;
 
@@ -233,6 +234,10 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
     {
         return error_page(StatusCode::BAD_REQUEST);
     }
+    if let Err(status) = proxy_hops::check_via(req.headers()) {
+        return error_page(status);
+    }
+    let client_version = req.version();
     *req.version_mut() = axum::http::Version::HTTP_11;
     let bypass_cache = strip_hop_headers(req.headers_mut());
     let handshake = if upgrade {
@@ -261,6 +266,7 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
     let Some((mut index, mut lease)) = pool.select(None) else {
         return error_page(StatusCode::SERVICE_UNAVAILABLE);
     };
+    proxy_hops::append_via(req.headers_mut(), client_version);
     let logging = req.extensions().get::<access_log::Enabled>().is_some();
     let replayable = pool.failover
         && pool.servers.len() > 1

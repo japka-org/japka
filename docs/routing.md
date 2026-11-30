@@ -64,6 +64,7 @@ flowchart TD
 - **Forwarding headers**: Japka does not inject or strip `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, or `Forwarded`. Do not rely on client-supplied forwarding headers in backends unless an upstream edge proxy sanitizes them.
 - **No built-in authentication or request body size limit**: Enforce authentication and upload size limits at the backend or an upstream gateway.
 - **Host validation**: Japka returns HTTP 400 for duplicate `Host` headers, userinfo or an invalid port in the authority, or a disagreement between the URI authority and `Host`. Accepted hosts are bracketed IPv6 literals or dot-separated labels made of ASCII letters, digits, hyphens, and underscores. Empty labels and percent-encoded hostnames receive HTTP 400.
+- Japka appends a `Via` entry with the incoming HTTP version and a process-specific pseudonym. If a request comes back through the same instance, Japka returns HTTP 508 before attempting another upstream connection.
 - **Proxy response trailers.** Japka strips connection-scoped fields, including names listed in the upstream response’s `Connection` header. It also drops fields such as `Content-Length`, `Host`, `Cache-Control`, and `WWW-Authenticate` from trailers. End-to-end metadata such as content digests can pass through.
 
 ## Upstream HTTPS and mutual TLS

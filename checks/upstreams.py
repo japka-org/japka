@@ -30,6 +30,8 @@ class Origin(BaseHTTPRequestHandler):
             time.sleep(.15)
         status = 503 if self.path == "/ready" and not srv.healthy else 200
         body = (f"{srv.label}:{n}" if self.path.startswith("/api/burst") else srv.label).encode()
+        if self.path == "/api/via":
+            body = ", ".join(self.headers.get_all("Via", [])).encode()
         if self.path == "/api/version":
             body = self.server.version
         if self.path == "/api/redirect":
@@ -190,6 +192,8 @@ def preserve_host(root):
             assert headers["location"] == "https://app.example:8443/sign-in?from=api", headers
             assert headers["cache-control"] == "public, max-age=30", headers
             assert o.hosts[path] == [public], o.hosts
+            status, _, via = request(port, "/api/via", headers={"Via": "1.1 edge"})
+            assert status == 200 and via.startswith(b"1.1 edge, 1.1 japka-"), via
 
             path = "/api/internal/item"
             status, _, body = request(port, path, headers={"Host": public})

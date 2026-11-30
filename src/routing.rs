@@ -191,6 +191,12 @@ pub fn load(
                 "expected a /prefix/ without a query or fragment",
             ));
         }
+        if normalize_path(&d.prefix) != d.prefix {
+            return Err(crate::settings::field_error(
+                format!("routes[{index}].prefix"),
+                "expected a normalized path prefix without repeated slashes or dot segments",
+            ));
+        }
         if d.upstreams.is_empty() {
             return Err(crate::settings::field_error(
                 format!("routes[{index}].upstreams"),

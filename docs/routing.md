@@ -15,6 +15,8 @@ Route hosts accept exact names and leading wildcards such as `*.example.test`. E
 
 Bare upstream addresses and `http://` URLs use plaintext HTTP/1.1. HTTPS upstreams also use HTTP/1.1 over TLS. By default, Japka sends the selected upstream's configured hostname and explicit port in the `Host` header for both protocols.
 
+Write route prefixes in their normalized form, without repeated slashes or dot segments. Configuration validation rejects prefixes that would never match a normalized request path.
+
 When upgrading from Japka 0.4.3 or earlier, update any plaintext backend that requires the literal `Host: backend` to accept its configured upstream authority (for example, `orders.internal:8080`). This also applies to the backend’s health endpoint.
 
 The default, `JAPKA_HTTP_BALANCE=round_robin`, rotates through equal-weight upstreams. Least connections counts outstanding proxied HTTP requests, including response bodies in flight. It selects the least busy peer and rotates ties. The plain listener and encrypted transports share pool state. With active checks enabled, selection skips unhealthy peers. By default each forwarded request selects one peer. Upstream TCP connection establishment times out after five seconds. A transport error before the upstream response headers arrive returns 502. If those headers take more than 60 seconds, Japka returns 504. Once the headers arrive, Japka streams the response body.

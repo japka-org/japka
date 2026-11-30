@@ -168,6 +168,10 @@ def check(work, backend):
     assert cli(dict(env, JAPKA_CONFIG=str(other)), "test", status=1)["status"] == "invalid"
     other.write_text('{"routes":[{"prefix":"/x/","upstreams":[]}]}')
     assert cli(dict(env, JAPKA_CONFIG=str(other)), "test", status=1)["diagnostics"][0]["path"] == "routes[0].upstreams"
+    for prefix in ("/docs//", "/docs/./"):
+        other.write_text(json.dumps({"routes": [dict(added, prefix=prefix)]}))
+        error = cli(dict(env, JAPKA_CONFIG=str(other)), "test", status=1)["diagnostics"][0]
+        assert error["path"] == "routes[0].prefix" and "normalized" in error["message"], error
     reordered = [{"prefix": "/pool/", "upstreams": [backend, "localhost:12345"]}]
     prior = work / "prior.json"
     prior.write_text(json.dumps({"routes": reordered}))

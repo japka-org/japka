@@ -259,8 +259,14 @@ def tls(root):
             assert entry["upstream_tls_error"] == expected, entry
             assert status == 502 and b"502 Bad Gateway" in body and expected.encode() not in body, body
         ctx.verify_mode = ssl.CERT_REQUIRED
-        with start(root, peer, **ca) as port:
-            assert request(port, "/api/test")[0] == 502
+        for version, expected in (
+            (ssl.TLSVersion.TLSv1_2, "upstream sent a TLS alert"),
+            (ssl.TLSVersion.TLSv1_3, "upstream requires a client certificate"),
+        ):
+            ctx.minimum_version = ctx.maximum_version = version
+            status, body, entry = logged_request(root, peer, **ca)
+            assert status == 502 and b"502 Bad Gateway" in body, (version, status, body)
+            assert entry.get("upstream_tls_error") == expected and expected.encode() not in body, entry
         with start(root, peer, **ca, **identity, JAPKA_HEALTH_PATH="/ready", JAPKA_HEALTH_INTERVAL_SECS="1") as port:
             eventually(lambda: o.calls["/ready"] > 0)
             assert request(port, "/api/test")[2] == b"encrypted"

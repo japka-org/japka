@@ -595,11 +595,12 @@ fn cache_freshness(
 
 fn normalized_target(uri: &axum::http::Uri) -> Option<String> {
     let pq = uri.path_and_query()?;
-    let norm = crate::routing::normalize_path(pq.path());
-    Some(match pq.query() {
-        Some(query) => format!("{norm}?{query}"),
-        None => norm.into_owned(),
-    })
+    let mut target = crate::routing::cache_invalidation_path(pq.path());
+    if let Some(query) = pq.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    Some(target)
 }
 
 fn rate_limit_key(ip: IpAddr) -> IpAddr {

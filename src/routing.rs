@@ -236,6 +236,15 @@ fn decode_routing_path(path: &str, separators: bool) -> std::borrow::Cow<'_, str
         .into()
 }
 
+// Writes also invalidate aliases used by origins that decode path separators.
+pub fn cache_invalidation_path(path: &str) -> String {
+    let decoded = decode_routing_path(path, true);
+    match normalize_path(&decoded) {
+        std::borrow::Cow::Borrowed(_) => decoded.into_owned(),
+        std::borrow::Cow::Owned(normalized) => normalized,
+    }
+}
+
 pub fn load(
     definitions: Vec<Definition>,
     policy: &policy::Policies,

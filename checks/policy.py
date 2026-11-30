@@ -110,6 +110,13 @@ def cache_checks(root, backend):
         assert request(port, path, method="POST")[0] == 200
         assert request(port, path)[2] != first
 
+        path = "/api/items"
+        first = request(port, path)[2]
+        assert request(port, path)[2] == first
+        assert request(port, "/api/%69tems", method="POST")[0] == 200
+        assert request(port, path)[2] != first
+        assert backend.RequestHandlerClass.calls[path] == 2
+
         path = "/api/read-only"
         original = request(port, path)[2]
         assert request(port, path, method="POST")[0] == 403

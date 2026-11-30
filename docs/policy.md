@@ -24,7 +24,7 @@ An upstream response opts in with `Cache-Control: public, max-age=N` or `Cache-C
 
 The cache retains up to 256 entries, evicting the oldest when full, and buffers copies of up to 16 eligible response streams concurrently. A fill stores the copy when the fixed-length upstream body finishes. Compression runs after cache lookup, so the stored representation is the upstream identity body. Entries and expiry are process-local.
 
-When a POST, PUT, DELETE or other unsafe request returns a 2xx or 3xx status, Japka evicts all cached variants with the same normalized path and query. A GET already in progress for that target can finish serving its client, but its response cannot repopulate the cache. Fills for other targets continue normally. A rejected write leaves cached responses available.
+When a POST, PUT, DELETE or other unsafe request returns a 2xx or 3xx status, Japka evicts all cached variants with the same normalized path and query. Invalidation groups equivalent URI spellings, including percent-encoded unreserved characters and encoded path separators. Cache hits still require the original request target to match. A GET already in progress for that target can finish serving its client, but its response cannot repopulate the cache. Fills for other targets continue normally. A rejected write leaves cached responses available.
 
 With coalescing disabled, independent misses remain eligible for caching while other requests wait for upstream headers. The 16-copy limit applies when eligible response bodies arrive.
 

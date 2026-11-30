@@ -6,11 +6,10 @@ Set `DOCUMENT_ROOT` to an existing directory. The native binary defaults to
 (via `sendfile`) and Windows (via `TransmitFile`), and `0` on macOS (buffered
 reads). The immutable asset cache below is Linux-specific.
 
-Static serving verifies that resolved paths remain inside the configured root
-directory (symlinks escaping the site root and special files such as FIFOs
-return 404). Dotfiles (such as `.env` or `.git`) inside the root are not
-filtered, so point `DOCUMENT_ROOT` and `sites[].root` at isolated static
-artifacts rather than a source repository or secrets directory.
+Japka opens files relative to the site's directory handle. Internal symlinks
+work, and symlinks escaping the site root and special files such as FIFOs
+return 404. Dotfiles (such as `.env` or `.git`) inside the root remain visible,
+so point `DOCUMENT_ROOT` and `sites[].root` at isolated static artifacts.
 
 ## Linux sendfile
 
@@ -56,6 +55,12 @@ that has already opened the file continues to read the original inode.
 Truncating an actively transferring file can close that connection before the
 response completes. Publish replacements by renaming a complete file into
 place.
+
+On Unix, replacing the entire root directory leaves the open directory in
+service. A process restart opens the replacement for `DOCUMENT_ROOT`. A
+successful configuration reload opens the replacement for a named site in
+`sites[].root`. On Windows, an open root handle can prevent renaming the
+directory while Japka is running.
 
 ## HTTP/1.1 request limits
 

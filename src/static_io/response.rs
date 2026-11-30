@@ -1,3 +1,4 @@
+use super::{StaticDir, StaticRoot};
 use crate::error_page;
 use axum::{
     body::Body,
@@ -5,9 +6,8 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use std::{path::PathBuf, sync::Arc, time::SystemTime};
+use std::{sync::Arc, time::SystemTime};
 use tower::{Service, ServiceExt};
-use tower_http::services::ServeDir;
 
 pub(super) fn static_etag(seconds: u64, length: u64) -> header::HeaderValue {
     format!("\"{seconds:x}-{length:x}\"").parse().unwrap()
@@ -140,7 +140,7 @@ fn file_validators(headers: &HeaderMap) -> (Option<SystemTime>, Option<header::H
     (modified, etag)
 }
 
-async fn serve_dir(mut files: ServeDir, mut req: Request) -> Response {
+async fn serve_dir(mut files: StaticDir, mut req: Request) -> Response {
     if req.headers().contains_key(header::RANGE)
         && let Some(validator) = req.headers_mut().remove(header::IF_RANGE)
     {
@@ -172,8 +172,8 @@ async fn serve_dir(mut files: ServeDir, mut req: Request) -> Response {
 }
 
 pub(crate) async fn serve_static(
-    root: Arc<PathBuf>,
-    files: Arc<ServeDir>,
+    root: Arc<StaticRoot>,
+    files: Arc<StaticDir>,
     stream_chunk: usize,
     cache: Option<Arc<super::AssetCache>>,
     mut req: Request,
@@ -195,13 +195,7 @@ pub(crate) async fn serve_static(
         }
     }
 
-    let check_root = root;
-    let check_path = req.uri().path().to_owned();
-    let safe =
-        tokio::task::spawn_blocking(move || super::check_fallback_path(&check_root, &check_path))
-            .await
-            .unwrap_or(false);
-    if !safe {
+    if !super::valid_fallback_path(req.uri().path()) {
         return error_page(StatusCode::NOT_FOUND);
     }
 

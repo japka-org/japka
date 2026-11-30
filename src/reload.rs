@@ -175,7 +175,7 @@ impl Source {
                 .map(|(host, site)| {
                     Ok((
                         host.clone(),
-                        crate::config_review::path_string(&site.root)?.to_owned(),
+                        crate::config_review::path_string(site.root.path())?.to_owned(),
                     ))
                 })
                 .collect::<io::Result<_>>()?;

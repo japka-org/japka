@@ -66,6 +66,10 @@ def main():
         docs = root / "docs"
         docs.mkdir()
         index = docs / "index.html"
+        relative_link = docs / "relative.html"
+        absolute_link = docs / "absolute.html"
+        relative_link.symlink_to(index.name)
+        absolute_link.symlink_to(index.resolve())
         fixed_time = 1700000000
         sibling = docs / "other.bin"
         sibling.write_bytes(b"x" * 4096)
@@ -105,6 +109,8 @@ def main():
                     ("GET", "/docs/", {"If-None-Match": etag}, 304, b""),
                     ("GET", "/docs/", {"If-Match": '"other"'}, 412, None),
                     ("GET", "/docs/index.html", {"Range": "bytes=2-5"}, 206, body[2:6]),
+                    ("GET", "/docs/relative.html", {}, 200, body),
+                    ("GET", "/docs/absolute.html", {"Range": "bytes=2-5"}, 206, body[2:6]),
                 ]
                 list(clients.map(request, cases * 16))
             index.unlink()

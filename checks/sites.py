@@ -19,6 +19,7 @@ def check(work, sendfile):
         root = work / label
         root.mkdir(exist_ok=True)
         (root / asset).write_text(label)
+        (root / "fresh.txt").write_text(label)
     dead_peer = f"127.0.0.1:{free_port()}"
     candidate = {
         "sites": [{"host": "one.test", "root": "one"}, {"host": "two.test", "root": "two"}],
@@ -49,10 +50,22 @@ def check(work, sendfile):
             publish(config, candidate)
             reload(proc, logs, b"configuration reloaded")
             assert fetch(front, "/" + asset, "one.test") == "two"
+
+            # Replacing a root pathname leaves its pinned directory in service.
+            for label in ("default", "two"):
+                root = work / label
+                root.rename(work / (label + "-old"))
+                root.mkdir()
+                (root / "fresh.txt").write_text(label + "-new")
+            assert fetch(front, "/fresh.txt", "unknown.test") == "default"
+            assert fetch(front, "/fresh.txt", "one.test") == "two"
+            reload(proc, logs, b"configuration reloaded")
+            assert fetch(front, "/fresh.txt", "unknown.test") == "default"
+            assert fetch(front, "/fresh.txt", "one.test") == "two-new"
         finally:
             stop(proc)
     records = [json.loads(line) for line in logs.read_text().splitlines() if line.startswith("{")]
-    assert len(records) == 7, records
+    assert len(records) == 11, records
     record = next(r for r in records if r["status"] == 502)
     assert record["upstream"] == dead_peer and record["path"] == "/api/test"
     assert record["client_ip"] == "127.0.0.1" and record["host"] == "one.test"
@@ -62,7 +75,7 @@ def check(work, sendfile):
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory() as temp:
-        for mode in ("0", "1"):
+    for mode in ("0", "1"):
+        with TemporaryDirectory() as temp:
             check(Path(temp), mode)
     print("Per-host roots, isolation, reload rollback, and access logs passed in both sendfile modes.")

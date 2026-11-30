@@ -1,12 +1,11 @@
 //! Exact-host document roots used after proxy route selection.
-use crate::static_io::AssetCache;
+use crate::static_io::{AssetCache, StaticDir, StaticRoot};
 use serde::Deserialize;
 use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tower_http::services::ServeDir;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[schemars(rename = "Site")]
@@ -20,8 +19,8 @@ pub struct Definition {
 
 #[derive(Clone)]
 pub struct Site {
-    pub root: Arc<PathBuf>,
-    pub files: Arc<ServeDir>,
+    pub root: Arc<StaticRoot>,
+    pub files: Arc<StaticDir>,
     pub cache: Option<Arc<AssetCache>>,
 }
 
@@ -36,9 +35,13 @@ impl Site {
                 path.display()
             )));
         }
+        let root = Arc::new(
+            StaticRoot::new(root)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?,
+        );
         Ok(Self {
-            files: Arc::new(ServeDir::new(&root).with_buf_chunk_size(chunk)),
-            root: Arc::new(root),
+            files: Arc::new(root.service(chunk)),
+            root,
             cache: AssetCache::from_env()?,
         })
     }

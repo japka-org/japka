@@ -1,8 +1,10 @@
 //! Serve ordinary files in small groups on Tokio's blocking pool.
 mod cache;
 mod response;
+mod root;
 pub use cache::AssetCache;
 pub(crate) use response::{has_repeated_condition, serve_static};
+pub(crate) use root::{StaticDir, StaticRoot};
 
 use axum::{
     body::{Body, Bytes},
@@ -42,7 +44,7 @@ pub fn stream_chunk_bytes() -> io::Result<usize> {
 }
 
 struct FileJob {
-    root: Arc<PathBuf>,
+    root: Arc<StaticRoot>,
     path: PathBuf,
     head: bool,
     regions: bool,
@@ -122,10 +124,7 @@ fn percent_decode_path(path: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Validate a path before delegating to `ServeDir` so symlinks outside `root`,
-/// Windows ADS/device paths, and non-regular special files (e.g. FIFOs) never
-/// escape `DOCUMENT_ROOT` or block Tokio's blocking pool.
-pub(super) fn check_fallback_path(root: &Path, uri_path: &str) -> bool {
+fn valid_fallback_path(uri_path: &str) -> bool {
     let Some(decoded) = percent_decode_path(uri_path) else {
         return false;
     };
@@ -135,56 +134,9 @@ pub(super) fn check_fallback_path(root: &Path, uri_path: &str) -> bool {
     let Some(stripped) = decoded.strip_prefix('/') else {
         return false;
     };
-    let mut candidate = root.to_path_buf();
-    for segment in stripped.split('/') {
-        if segment.is_empty() || segment == "." {
-            continue;
-        }
-        if segment == ".." {
-            if !candidate.pop() || !candidate.starts_with(root) {
-                return false;
-            }
-            continue;
-        }
-        if cfg!(windows) && has_unsafe_windows_segment(segment) {
-            return false;
-        }
-        candidate.push(segment);
-    }
-    let mut check_target = candidate;
-    if uri_path.ends_with('/') {
-        let index = check_target.join("index.html");
-        if index.symlink_metadata().is_ok() {
-            check_target = index;
-        }
-    }
-    match std::fs::canonicalize(&check_target) {
-        Ok(canonical) => {
-            if !canonical.starts_with(root) {
-                return false;
-            }
-            match std::fs::metadata(&canonical) {
-                Ok(meta) => {
-                    if meta.is_dir() {
-                        let index = canonical.join("index.html");
-                        if let Ok(index_canon) = std::fs::canonicalize(&index) {
-                            if !index_canon.starts_with(root) {
-                                return false;
-                            }
-                            return std::fs::metadata(&index_canon)
-                                .is_ok_and(|m| m.is_file() || m.is_dir());
-                        }
-                        true
-                    } else {
-                        meta.is_file()
-                    }
-                }
-                Err(_) => true,
-            }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => true,
-        Err(_) => false,
-    }
+    stripped
+        .split('/')
+        .all(|segment| segment != ".." && (!cfg!(windows) || !has_unsafe_windows_segment(segment)))
 }
 
 type Batch = Mutex<Vec<FileJob>>;
@@ -194,7 +146,7 @@ thread_local! {
 }
 
 fn ordinary_file(
-    root: Arc<PathBuf>,
+    root: Arc<StaticRoot>,
     stream_chunk: usize,
     req: &Request,
     conditions: &StaticConditions,
@@ -215,7 +167,7 @@ fn ordinary_file(
     {
         return None;
     }
-    let mut path = root.join(relative);
+    let mut path = root.path().join(relative);
     if uri_path.ends_with('/') {
         path.push("index.html");
     }
@@ -343,32 +295,15 @@ fn read_file(job: &FileJob) -> io::Result<FileResponse> {
             asset.response(false, &job.conditions),
         ));
     }
-    let canonical = match std::fs::canonicalize(&job.path) {
-        Ok(canonical) => canonical,
+    let (mut file, meta) = match job.root.open(&job.path) {
+        Ok(opened) => opened,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(FileResponse::Reject(axum::http::StatusCode::NOT_FOUND));
         }
         Err(err) => return Err(err),
     };
-    if !canonical.starts_with(&*job.root) {
-        return Ok(FileResponse::Reject(axum::http::StatusCode::NOT_FOUND));
-    }
-    let mut opts = File::options();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NONBLOCK);
-    }
-    let mut file = opts.open(&canonical)?;
-    let meta = file.metadata()?;
     if meta.is_dir() {
         return Ok(FileResponse::Fallback);
-    }
-    if !meta.is_file() {
-        // Never delegate FIFOs, sockets, or device nodes to ServeDir, which
-        // opens files without O_NONBLOCK and can deadlock Tokio's blocking pool.
-        return Ok(FileResponse::Reject(axum::http::StatusCode::NOT_FOUND));
     }
 
     let len = meta.len();
@@ -472,9 +407,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn fallback_path_blocks_symlink_escape_and_fifo() {
+    fn site_open_accepts_internal_symlinks_and_rejects_special_files() {
         use std::os::unix::fs::symlink;
-        let base = std::env::temp_dir().join(format!("japka-static-sec-{}", std::process::id()));
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("japka-static-sec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("root");
         let outside = base.join("secret.txt");
@@ -484,17 +422,16 @@ mod tests {
         symlink(&outside, root.join("escape.txt")).unwrap();
         symlink(root.join("ok.txt"), root.join("inside.txt")).unwrap();
 
-        let canon_root = root.canonicalize().unwrap();
-        assert!(check_fallback_path(&canon_root, "/ok.txt"));
-        assert!(check_fallback_path(&canon_root, "/inside.txt"));
-        assert!(!check_fallback_path(&canon_root, "/escape.txt"));
-        assert!(!check_fallback_path(&canon_root, "/%65scape.txt"));
-        assert!(!check_fallback_path(&canon_root, "/../secret.txt"));
+        let site = StaticRoot::new(root.canonicalize().unwrap()).unwrap();
+        assert!(site.open(&root.join("ok.txt")).is_ok());
+        assert!(site.open(&root.join("inside.txt")).is_ok());
+        assert!(site.open(&root.join("escape.txt")).is_err());
+        assert!(!valid_fallback_path("/../secret.txt"));
 
         let fifo = root.join("pipe");
         let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
-        assert!(!check_fallback_path(&canon_root, "/pipe"));
+        assert!(site.open(&fifo).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -120,4 +120,4 @@ jobs:
           jq -nc '{description:env.DESCRIPTION,full_description:env.OVERVIEW}' |
             curl -fsS -o /dev/null -X PATCH -H "Authorization: Bearer $token" --json @- "$repo/"
           curl --fail-with-body -sS -X PATCH -H "Authorization: Bearer $token" \
-            --json '["web-servers","networking"]' "$repo/categories/"
+            --json '{"categories":["web-servers","networking"]}' "$repo/categories/"

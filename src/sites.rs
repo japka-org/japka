@@ -21,7 +21,7 @@ pub struct Definition {
 #[derive(Clone)]
 pub struct Site {
     pub root: Arc<PathBuf>,
-    pub files: ServeDir,
+    pub files: Arc<ServeDir>,
     pub cache: Option<Arc<AssetCache>>,
 }
 
@@ -37,7 +37,7 @@ impl Site {
             )));
         }
         Ok(Self {
-            files: ServeDir::new(&root).with_buf_chunk_size(chunk),
+            files: Arc::new(ServeDir::new(&root).with_buf_chunk_size(chunk)),
             root: Arc::new(root),
             cache: AssetCache::from_env()?,
         })

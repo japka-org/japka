@@ -1,0 +1,8 @@
+diff --git a/src/policy.rs b/src/policy.rs
+--- a/src/policy.rs
++++ b/src/policy.rs
+@@ -292,3 +292,3 @@
+         }
+-        let full = cache.coalesce && state.flights.len() >= MAX_FILLS;
++        let full = state.flights.len() >= MAX_FILLS;
+         let key = match state.flights.entry(Arc::new(key)) {

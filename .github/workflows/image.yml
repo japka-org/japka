@@ -96,3 +96,14 @@ jobs:
           [[ "$latest" == "$GITHUB_REF_NAME" ]]
           docker buildx imagetools create -t "$tag" "$digest_amd64" "$digest_arm64"
           docker buildx imagetools inspect "$tag"
+
+  docker-hub:
+    needs: manifest
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/registries.yml
+    with:
+      registry: Docker Hub
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

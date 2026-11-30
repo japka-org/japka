@@ -8,7 +8,7 @@ use axum::{
 use http_body_util::BodyExt;
 use ipnet::{IpNet, Ipv4Net};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry as MapEntry},
     env, io,
     net::{IpAddr, Ipv6Addr},
     sync::{Arc, Mutex},
@@ -59,9 +59,8 @@ struct Cache {
 
 #[derive(Default)]
 struct CacheState {
-    generation: u64,
     entries: HashMap<Arc<CacheKey>, Entry>,
-    flights: HashMap<Arc<CacheKey>, watch::Sender<()>>,
+    flights: HashMap<Arc<CacheKey>, Flight>,
 }
 
 pub enum Lookup {
@@ -88,26 +87,28 @@ impl Waiter {
 }
 
 struct Flight {
+    fills: usize,
+    done: Option<watch::Sender<()>>,
+}
+
+pub struct PendingCacheKey {
     cache: Arc<Cache>,
     key: Arc<CacheKey>,
 }
 
-// Closing the channel releases every follower, including on cancellation.
-impl Drop for Flight {
+impl Drop for PendingCacheKey {
     fn drop(&mut self) {
-        self.cache
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .flights
-            .remove(&self.key);
+        let mut state = self.cache.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let MapEntry::Occupied(mut slot) = state.flights.entry(self.key.clone())
+            && Arc::ptr_eq(slot.key(), &self.key)
+        {
+            slot.get_mut().fills -= 1;
+            if slot.get().fills == 0 {
+                // Dropping the sender releases followers, including on cancellation.
+                slot.remove();
+            }
+        }
     }
-}
-
-pub struct PendingCacheKey {
-    _flight: Option<Flight>,
-    key: Arc<CacheKey>,
-    generation: u64,
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -289,28 +290,34 @@ impl Policies {
         if let Some(response) = state.hit(&key) {
             return Lookup::Hit(response);
         }
-        if let Some((stored, sender)) = state.flights.get_key_value(&key) {
-            return Lookup::Wait(Waiter {
-                cache: cache.clone(),
-                key: stored.clone(),
-                done: sender.subscribe(),
-            });
-        }
-        if cache.coalesce && state.flights.len() >= MAX_FILLS {
-            return Lookup::Miss(None);
-        }
-        let key = Arc::new(key);
-        let flight = cache.coalesce.then(|| {
-            state.flights.insert(key.clone(), watch::channel(()).0);
-            Flight {
-                cache: cache.clone(),
-                key: key.clone(),
+        let full = cache.coalesce && state.flights.len() >= MAX_FILLS;
+        let key = match state.flights.entry(Arc::new(key)) {
+            MapEntry::Occupied(mut slot) => {
+                if let Some(sender) = &slot.get().done {
+                    return Lookup::Wait(Waiter {
+                        cache: cache.clone(),
+                        key: slot.key().clone(),
+                        done: sender.subscribe(),
+                    });
+                }
+                slot.get_mut().fills += 1;
+                slot.key().clone()
             }
-        });
+            MapEntry::Vacant(slot) => {
+                if full {
+                    return Lookup::Miss(None);
+                }
+                let key = slot.key().clone();
+                slot.insert(Flight {
+                    fills: 1,
+                    done: cache.coalesce.then(|| watch::channel(()).0),
+                });
+                key
+            }
+        };
         Lookup::Miss(Some(PendingCacheKey {
+            cache: cache.clone(),
             key,
-            generation: state.generation,
-            _flight: flight,
         }))
     }
 
@@ -328,7 +335,6 @@ impl Policies {
         let Ok(permit) = cache.fills.clone().try_acquire_owned() else {
             return response;
         };
-        let cache = cache.clone();
         let inserted = Instant::now();
         let (parts, mut body) = response.into_parts();
         let length = body.size_hint().exact().unwrap() as usize;
@@ -370,13 +376,13 @@ impl Policies {
                         && inserted.elapsed() < ttl
                         && let Some((pending, headers, bytes)) = fill.take()
                     {
-                        cache
+                        pending
+                            .cache
                             .state
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .insert(
-                                pending.key,
-                                pending.generation,
+                                &pending.key,
                                 Entry {
                                     inserted,
                                     ttl,
@@ -421,15 +427,21 @@ impl CacheState {
         Some(response)
     }
 
-    fn insert(&mut self, key: Arc<CacheKey>, generation: u64, entry: Entry) {
-        if generation != self.generation {
+    fn insert(&mut self, key: &Arc<CacheKey>, entry: Entry) {
+        // A write removes matching flights. A later GET gets a fresh key allocation,
+        // so an older fill can neither publish over it nor remove its waiters.
+        if !self
+            .flights
+            .get_key_value(key)
+            .is_some_and(|(current, _)| Arc::ptr_eq(current, key))
+        {
             return;
         }
         if self.entries.len() == MAX_ENTRIES {
             self.entries
                 .retain(|_, entry| entry.inserted.elapsed() < entry.ttl);
         }
-        if self.entries.len() == MAX_ENTRIES && !self.entries.contains_key(&key) {
+        if self.entries.len() == MAX_ENTRIES && !self.entries.contains_key(key) {
             let oldest = self
                 .entries
                 .iter()
@@ -439,7 +451,7 @@ impl CacheState {
                 self.entries.remove(&key);
             }
         }
-        self.entries.insert(key, entry);
+        self.entries.insert(key.clone(), entry);
     }
 }
 
@@ -619,7 +631,9 @@ async fn invalidate_on_write(
         state
             .entries
             .retain(|key, _| key.normalized_target != target);
-        state.generation = state.generation.wrapping_add(1);
+        state
+            .flights
+            .retain(|key, _| key.normalized_target != target);
     }
     response
 }

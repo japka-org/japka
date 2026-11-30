@@ -26,9 +26,8 @@ impl WorkerReactors {
 
     pub fn runtime(self, index: usize) -> io::Result<LocalRuntime> {
         // Split the process-wide filesystem/DNS budget, including the remainder.
-        let limit = (self.blocking_threads / self.workers
-            + usize::from(index < self.blocking_threads % self.workers))
-        .max(1);
+        let limit = self.blocking_threads / self.workers
+            + usize::from(index < self.blocking_threads % self.workers);
         Builder::new_current_thread()
             .enable_all()
             .max_blocking_threads(limit)

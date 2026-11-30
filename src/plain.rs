@@ -259,7 +259,7 @@ where
         match Box::pin(short::short_request(
             &mut pending,
             &mut write,
-            app.clone(),
+            &app,
             peer,
             transport,
             &config.limits,
@@ -274,7 +274,7 @@ where
     }
     let read = prefetched::Reader::new(pending.freeze(), read);
     Box::pin(serve_h1(read, write, config, |req| {
-        dispatch(app.clone(), peer, transport, req, activity)
+        dispatch(&app, peer, transport, req, activity)
     }))
     .await
 }
@@ -294,7 +294,7 @@ where
     let activity = std::sync::Arc::new(peer::Activity::default());
     let read = peer::Reader::new(read, pending, activity.clone());
     let serve = serve_h1(read.for_driver(), write, config, |req| {
-        dispatch(app.clone(), peer, transport, req, Some(&activity))
+        dispatch(&app, peer, transport, req, Some(&activity))
     });
     tokio::select! {
         biased;
@@ -411,7 +411,7 @@ async fn relay<R: Read, W: Write>(
 }
 
 async fn dispatch(
-    app: PlainApp,
+    app: &PlainApp,
     peer: SocketAddr,
     transport: Transport,
     req: Request,

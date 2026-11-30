@@ -8,7 +8,7 @@ use std::{io, net::SocketAddr};
 pub(super) async fn short_request<W: Write + http_kit_io::SendFile>(
     pending: &mut bytes::BytesMut,
     writer: &mut W,
-    app: PlainApp,
+    app: &PlainApp,
     peer: SocketAddr,
     transport: Transport,
     limits: &http_kit_h1::Limits,
@@ -72,18 +72,18 @@ async fn send_response<W: Write + http_kit_io::SendFile>(
     };
     let mut headers = bytes::BytesMut::with_capacity(256);
     let date =
-        axum::http::HeaderValue::from_str(&httpdate::fmt_http_date(std::time::SystemTime::now()))
-            .unwrap();
+        (!parts.headers.contains_key(axum::http::header::DATE)).then(crate::edge::response_date);
     let mut plan = http_kit_h1::proto::encode_response_head(
         info,
         &parts,
         length,
         false,
-        Some(&date),
+        date.as_ref(),
         &mut headers,
     )
     .map_err(io::Error::other)?;
-    let mut chunks = vec![headers.freeze()];
+    let mut chunks = Vec::with_capacity(2);
+    chunks.push(headers.freeze());
     if plan.encoder.sends_body() {
         if let Some(file) = file {
             let (file, offset, len) = file.into_parts();

@@ -87,7 +87,7 @@ impl Source {
             }
             None => FileConfig::default(),
         };
-        crate::upstream::Transport::validate_env()?;
+        let upstream_tls = crate::upstream::Transport::explicit_tls_config()?;
         let base = self
             .path
             .as_deref()
@@ -143,7 +143,7 @@ impl Source {
         // Each generation owns its cache, including fills still running on retired routes.
         let policies = policy::Policies::from_env()?;
         let proxy = file.proxy.resolve()?;
-        let routes = routing::load(definitions, &policies, &proxy, !self.check)?;
+        let routes = routing::load(definitions, &policies, &proxy, !self.check, upstream_tls)?;
         let jpm_hosts = crate::jpm::validate_hosts(file.jpm_hosts)?;
         for host in &jpm_hosts {
             if host.tls

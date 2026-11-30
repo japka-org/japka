@@ -76,6 +76,10 @@ jobs:
           cargo fmt --manifest-path perf/Cargo.toml --check
           cargo build --manifest-path perf/Cargo.toml --release --locked
           python3 perf/run.py --japka target/debug/japka --smoke
+          sh -n perf/cache-miss-trial/run.sh
+          rustfmt --edition 2024 --check perf/cache-miss-trial/heap.rs
+          python3 -m pip install 'uv==0.13.10'
+          uv run --script perf/cache_misses.py --smoke target/debug/japka
       - name: Smoke-test the macOS ARM64 release archive
         if: runner.os == 'macOS'
         run: |

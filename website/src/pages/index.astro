@@ -20,7 +20,6 @@ import { buttonVariants } from "../components/ui/button";
 import Install from "../components/Install";
 import RequestFlow from "../components/RequestFlow.astro";
 import overview from "../../../docs/README.md?raw";
-import manifest from "../../../Cargo.toml?raw";
 import {
   base,
   imageAlt,
@@ -34,7 +33,6 @@ const sectionLink = buttonVariants({
   className: "inline-link h-auto p-0",
 });
 const brand = base + "generated/wordmark.webp";
-const version = manifest.match(/^version = "([^"]+)"/m)![1];
 const docs = base + "docs/";
 const title = "Japka — Rust web server, reverse proxy, and load balancer";
 const description =
@@ -144,10 +142,9 @@ const guides = [
         <div class="intro">
           <a
             class={badgeVariants({ variant: "outline", className: "release" })}
-            aria-label={`Release notes for Japka v${version}`}
-            href={repository + "/releases/tag/v" + version}
+            href={repository + "/releases/latest"}
           >
-            <Tag size={14} /> v{version}
+            <Tag size={14} /> Release notes
             <ArrowUpRight size={13} />
           </a>
           <h1 id="headline">
@@ -186,7 +183,7 @@ const guides = [
       >
         <a href={docs + "performance/#native-macos-and-apple-containers"}>
           <strong>M4 Mac mini <small>· 16 GB RAM</small></strong>
-          <span>Japka 0.3.0 served 4 KiB HTTP/1.1 responses on native macOS, with 64 concurrent users.</span>
+          <span>In this benchmark, 64 concurrent users requested 4 KiB HTTP/1.1 responses on native macOS.</span>
           <dl class="flex flex-wrap gap-x-6 gap-y-2 py-1 tabular-nums">
             <div>
               <dt class="text-sm font-medium">Static file GET</dt>

@@ -107,7 +107,7 @@ jobs:
 
             Open <http://127.0.0.1:8080/>. To serve your own files, mount your site directory read-only at `/app/public`.
 
-            Use `latest` for the current release or pin a release by version, for example `japka/japka:0.4.3`. The latest image is also available from GHCR at `ghcr.io/japka-org/japka:latest`.
+            Use `latest` for the current release or pin a release by version, for example `japka/japka:0.4.4`. The latest image is also available from GHCR at `ghcr.io/japka-org/japka:latest`.
 
             [Deployment guide](https://japka.org/docs/deployment/) | [Source and releases](https://github.com/japka-org/japka)
         run: |

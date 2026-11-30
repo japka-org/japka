@@ -20,11 +20,12 @@ mod upstream;
 mod websocket;
 use axum::{
     Router,
-    body::Body,
+    body::{Body, Bytes, HttpBody},
     extract::Request,
     http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
     response::{IntoResponse, Response},
 };
+use hyper::body::{Frame, Incoming, SizeHint};
 use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
     rt::TokioExecutor,
@@ -33,10 +34,12 @@ use std::{
     env, io,
     net::SocketAddr,
     path::PathBuf,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::net::TcpListener;
@@ -139,6 +142,31 @@ impl Drop for Lease {
     }
 }
 
+struct ProxyBody {
+    inner: Incoming,
+    _lease: Lease,
+}
+
+impl HttpBody for ProxyBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.get_mut().inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
 async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) -> Response {
     if routing::has_traversal_segment(req.uri().path()) {
         return error_page(StatusCode::BAD_REQUEST);
@@ -224,12 +252,11 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
                 response.headers_mut().remove(header::CONTENT_LENGTH);
             }
             let response = if let Some(lease) = lease {
-                use http_body_util::BodyExt;
                 response.map(|body| {
-                    Body::new(body.map_frame(move |frame| {
-                        let _hold = &lease;
-                        frame
-                    }))
+                    Body::new(ProxyBody {
+                        inner: body,
+                        _lease: lease,
+                    })
                 })
             } else {
                 response.map(Body::new)

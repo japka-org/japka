@@ -24,6 +24,8 @@ class Origin(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", "text/plain")
         self.send_header("content-length", str(len(body)))
+        if self.path == "/api/cacheable":
+            self.send_header("cache-control", "public, max-age=60")
         self.end_headers()
         self.wfile.write(body)
 
@@ -103,6 +105,11 @@ def run():
             finally:
                 backends[0].release.set()
             assert held.result() == "A /api/hold"
+        with launch([JAPKA], dict(env, CACHE_TTL="30")) as port:
+            first = fetch(port, "/api/cacheable", "app.example")
+            assert first == "A /api/cacheable"
+            second = fetch(port, "/api/cacheable", "app.example")
+            assert second == first, (first, second)
         print("Concurrent least-connections routing passed.")
 
 if __name__ == "__main__":

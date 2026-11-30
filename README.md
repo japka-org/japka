@@ -56,7 +56,7 @@ Translate an `nginx -T` dump into a candidate configuration, review the reported
 
 ## Performance on an M4 Mac mini with 16 GB RAM
 
-Japka 0.3.0 served 4 KiB HTTP/1.1 responses on native macOS with 64 concurrent users. These are medians from three loopback runs using the default upstream client.
+Japka served 4 KiB HTTP/1.1 responses on native macOS with 64 concurrent users. These are medians from three loopback runs using the default upstream client.
 
 | Workload | Requests/s | p95 latency |
 | --- | ---: | ---: |

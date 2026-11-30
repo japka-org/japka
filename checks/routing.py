@@ -89,7 +89,8 @@ def run():
                  dict(host="docs.example", prefix="/api/docs/", upstreams=[addrs[1]])]
         env = dict(os.environ, DOCUMENT_ROOT=tmp, JAPKA_ROUTES=json.dumps(rules), JAPKA_HTTP_BALANCE="least_connections")
         requests = [("app.example", "/api/users?q=1", "A"), ("docs.example", "/api/docs/item", "B"),
-                    ("app.example", "/api/docs/item", "B"), ("DOCS.EXAMPLE", "/api/docs/page", "B")]
+                    ("app.example", "/api/docs/item", "B"), ("DOCS.EXAMPLE", "/api/docs/page", "B"),
+                    ("docs.example", "/api/docs/.?edition=2", "B")]
         with launch([JAPKA], env) as port:
             for host, path, backend in requests:
                 assert fetch(port, path, host) == f"{backend} {path}"

@@ -147,7 +147,7 @@ pub fn normalize_path(path: &str) -> std::borrow::Cow<'_, str> {
         return path.into();
     }
     let mut segments: Vec<&str> = Vec::new();
-    let trailing_slash = path.ends_with('/') && path.len() > 1;
+    let trailing_slash = path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..");
     for segment in path.split('/') {
         match segment {
             "" | "." => {}

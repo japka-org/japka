@@ -99,7 +99,45 @@ fn is_hop_header(name: &header::HeaderName) -> bool {
     ) || matches!(name.as_str(), "keep-alive" | "proxy-connection")
 }
 
+fn connection_options(value: &header::HeaderValue) -> impl Iterator<Item = header::HeaderName> {
+    value
+        .as_bytes()
+        .split(|&byte| byte == b',')
+        .filter_map(|token| header::HeaderName::from_bytes(token.trim_ascii()).ok())
+}
+
+fn strip_response_trailers(trailers: &mut HeaderMap, connection_options: &[header::HeaderName]) {
+    strip_hop_headers(trailers);
+    for name in connection_options {
+        trailers.remove(name);
+    }
+    let removed: Vec<_> = trailers
+        .keys()
+        .filter(|name| {
+            is_protected_header(name)
+                || matches!(
+                    **name,
+                    header::CACHE_CONTROL
+                        | header::EXPECT
+                        | header::MAX_FORWARDS
+                        | header::PRAGMA
+                        | header::RANGE
+                        | header::WWW_AUTHENTICATE
+                )
+                || name.as_str().starts_with("if-")
+        })
+        .cloned()
+        .collect();
+    for name in removed {
+        trailers.remove(name);
+    }
+}
+
 fn strip_hop_headers(headers: &mut HeaderMap) {
+    strip_hop_headers_with(headers, |_| {});
+}
+
+fn strip_hop_headers_with(headers: &mut HeaderMap, mut record: impl FnMut(&header::HeaderName)) {
     // Most messages carry no hop-by-hop fields. One scan avoids a hash lookup per name.
     if !headers.keys().any(is_hop_header) {
         return;
@@ -109,11 +147,9 @@ fn strip_hop_headers(headers: &mut HeaderMap) {
         let first = values.next().unwrap();
         let remaining: Vec<_> = values.collect();
         for value in std::iter::once(first).chain(remaining) {
-            for token in value.as_bytes().split(|&b| b == b',') {
-                let token = token.trim_ascii();
-                if let Ok(name) = header::HeaderName::from_bytes(token)
-                    && !is_protected_header(&name)
-                {
+            for name in connection_options(&value) {
+                if !is_protected_header(&name) {
+                    record(&name);
                     headers.remove(name);
                 }
             }
@@ -144,7 +180,8 @@ impl Drop for Lease {
 
 struct ProxyBody {
     inner: Incoming,
-    _lease: Lease,
+    connection_options: Vec<header::HeaderName>,
+    _lease: Option<Lease>,
 }
 
 impl HttpBody for ProxyBody {
@@ -155,7 +192,14 @@ impl HttpBody for ProxyBody {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        Pin::new(&mut self.get_mut().inner).poll_frame(cx)
+        let this = self.get_mut();
+        let mut polled = Pin::new(&mut this.inner).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(frame))) = &mut polled
+            && let Some(trailers) = frame.trailers_mut()
+        {
+            strip_response_trailers(trailers, &this.connection_options);
+        }
+        polled
     }
 
     fn is_end_stream(&self) -> bool {
@@ -244,17 +288,25 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
             websocket::switch_protocols(response, handshake, lease)
         }
         Ok(mut response) => {
-            strip_hop_headers(response.headers_mut());
+            // Upstreams use HTTP/1.1. Only a chunked response can carry trailers.
+            let may_have_trailers = response.body().size_hint().exact().is_none();
+            let mut connection_options = Vec::new();
+            strip_hop_headers_with(response.headers_mut(), |name| {
+                if may_have_trailers {
+                    connection_options.push(name.clone());
+                }
+            });
             if matches!(
                 response.status(),
                 StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
             ) {
                 response.headers_mut().remove(header::CONTENT_LENGTH);
             }
-            let response = if let Some(lease) = lease {
+            let response = if may_have_trailers || lease.is_some() {
                 response.map(|body| {
                     Body::new(ProxyBody {
                         inner: body,
+                        connection_options,
                         _lease: lease,
                     })
                 })
@@ -845,5 +897,26 @@ mod tests {
         assert!(!headers.contains_key("keep-alive"));
         assert!(!headers.contains_key(header::TE));
         assert_eq!(headers.get(header::ETAG).unwrap(), "\"v1\"");
+    }
+
+    #[test]
+    fn response_trailers_preserve_end_to_end_metadata() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONNECTION, "X-Origin-Debug".parse().unwrap());
+        let mut options = Vec::new();
+        strip_hop_headers_with(&mut headers, |name| options.push(name.clone()));
+
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-origin-debug", "complete".parse().unwrap());
+        trailers.insert(header::WWW_AUTHENTICATE, "Basic".parse().unwrap());
+        trailers.insert(header::CACHE_CONTROL, "public".parse().unwrap());
+        trailers.insert(header::CONTENT_LENGTH, "12".parse().unwrap());
+        trailers.append("x-checksum", "first".parse().unwrap());
+        trailers.append("x-checksum", "second".parse().unwrap());
+        strip_response_trailers(&mut trailers, &options);
+
+        let values: Vec<_> = trailers.get_all("x-checksum").iter().collect();
+        assert_eq!(trailers.len(), 2);
+        assert_eq!(values, ["first", "second"]);
     }
 }

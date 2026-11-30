@@ -33,7 +33,7 @@ def check(work, sendfile):
         proc = subprocess.Popen([JAPKA], env=env, stderr=log)
         try:
             wait_until(proc, logs, "listening", lambda: listening(front))
-            for host, expected in (("ONE.test:123", "one"), ("two.test", "two"),
+            for host, expected in (("ONE.test.:123", "one"), ("two.test", "two"),
                                    ("unknown.test", "default"), ("one.test", "one")):
                 assert fetch(front, "/" + asset, host) == expected
             conn = HTTPConnection("127.0.0.1", front, timeout=3)

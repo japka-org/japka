@@ -86,16 +86,33 @@ pub fn from_env() -> io::Result<Vec<Definition>> {
     Ok(definitions)
 }
 
+// Keep the original authority for forwarding, including its explicit port.
+pub fn hostname_key(host: &str) -> &str {
+    host.strip_suffix('.').unwrap_or(host)
+}
+
+fn valid_hostname(host: &str) -> bool {
+    if let Some(literal) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return literal.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    hostname_key(host).split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
 pub fn validate_hostname(raw: &str, context: &str) -> io::Result<String> {
     let host = raw.parse::<Authority>().map_err(|_| {
         io::Error::other(format!("{context} needs an exact hostname without a port"))
     })?;
-    if host.host().is_empty() || host.host() != raw || raw.contains(['*', '@']) {
+    if host.host() != raw || !valid_hostname(raw) {
         return Err(io::Error::other(format!(
             "{context} needs an exact hostname without a port"
         )));
     }
-    Ok(raw.to_ascii_lowercase())
+    Ok(hostname_key(raw).to_ascii_lowercase())
 }
 
 pub fn validate_host_pattern(raw: &str, context: &str) -> io::Result<String> {
@@ -270,7 +287,7 @@ pub fn load(
     Ok(routes)
 }
 
-pub fn pick(routes: &[Route], path: &str, host: Option<&Authority>) -> Option<Arc<Pool>> {
+pub fn pick(routes: &[Route], path: &str, host: Option<&str>) -> Option<Arc<Pool>> {
     if routes.is_empty() {
         return None;
     }
@@ -282,7 +299,7 @@ pub fn pick(routes: &[Route], path: &str, host: Option<&Authority>) -> Option<Ar
                 && route
                     .host
                     .as_ref()
-                    .is_none_or(|expected| host.is_some_and(|h| host_matches(expected, h.host())))
+                    .is_none_or(|expected| host.is_some_and(|h| host_matches(expected, h)))
         })
         .map(|route| route.pool.clone())
 }
@@ -293,7 +310,7 @@ fn parse_clean_authority(raw: &str) -> Option<Authority> {
     }
     let authority: Authority = raw.parse().ok()?;
     let host = authority.host();
-    if host.is_empty() {
+    if !valid_hostname(host) {
         return None;
     }
     let suffix = &raw[host.len()..];
@@ -325,7 +342,7 @@ pub fn validate_host(req: &Request) -> Result<Option<Authority>, StatusCode> {
         None => None,
     };
     if let (Some(uri_auth), Some(host_auth)) = (&uri_authority, &host_authority)
-        && (!uri_auth.host().eq_ignore_ascii_case(host_auth.host())
+        && (!hostname_key(uri_auth.host()).eq_ignore_ascii_case(hostname_key(host_auth.host()))
             || uri_auth.port_u16() != host_auth.port_u16())
     {
         return Err(StatusCode::BAD_REQUEST);
@@ -347,7 +364,7 @@ mod tests {
     #[test]
     fn hostname_validation_rejects_ports_wildcards_and_userinfo() {
         assert_eq!(
-            validate_hostname("Docs.Example", "route").unwrap(),
+            validate_hostname("Docs.Example.", "route").unwrap(),
             "docs.example"
         );
         for bad in [
@@ -356,6 +373,8 @@ mod tests {
             "*.example",
             "user@docs.example",
             "http://a.test",
+            "app..example",
+            "docs%2eexample",
         ] {
             assert!(validate_hostname(bad, "route").is_err(), "{bad}");
         }
@@ -404,10 +423,24 @@ mod tests {
 
     #[test]
     fn request_authority_preserves_valid_ports_and_rejects_malformed_ones() {
-        for value in ["public.example:8443", "[::1]", "[::1]:8080"] {
+        for value in [
+            "public.example:8443",
+            "Public.Example.:8443",
+            "[::1]",
+            "[::1]:8080",
+        ] {
             assert_eq!(parse_clean_authority(value).unwrap().as_str(), value);
         }
-        for value in ["host:", "host:port", "host:+80", "host:65536", "[::1]:bad"] {
+        for value in [
+            "host:",
+            "host:port",
+            "host:+80",
+            "host:65536",
+            "[::1]:bad",
+            "host..example",
+            "host%2eexample",
+            "host,alias",
+        ] {
             assert!(parse_clean_authority(value).is_none(), "{value}");
         }
     }

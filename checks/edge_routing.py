@@ -793,6 +793,8 @@ def check_managed_hosts(root, backend):
             name = "shop.apps.test"
             status, headers, _ = plain_request(name, "/shop?q=1")
             assert status == 301 and headers["Location"] == f"https://{name}/shop?q=1"
+            assert plain_request(name + ".", "/shop?q=1")[1]["Location"] == f"https://{name}/shop?q=1"
+            assert secure_request(name + ".", name)[0] == 200
             assert plain_request("plain.apps.test")[0] == 200
             assert secure_request("plain.apps.test", name)[0] == 421
             assert plain_request(name, "/.well-known/acme-challenge/test-token")[2] == b"challenge response"

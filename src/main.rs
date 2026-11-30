@@ -588,7 +588,8 @@ impl Dispatch {
         let host_check = routing::validate_host(&req);
         let generation = self.live.borrow();
         let authority = host_check.as_ref().ok().and_then(Option::as_ref);
-        let host = authority.map(|authority| authority.host().to_ascii_lowercase());
+        let host =
+            authority.map(|authority| routing::hostname_key(authority.host()).to_ascii_lowercase());
         let host_policy = host
             .as_deref()
             .and_then(|name| {
@@ -621,19 +622,15 @@ impl Dispatch {
                 managed
             };
         let acme_root = self.acme_root.clone();
-        let pool = routing::pick(&generation.routes, req.uri().path(), authority);
+        let pool = routing::pick(&generation.routes, req.uri().path(), host.as_deref());
         let target = if let Some(pool) = pool {
             Target::Proxy(pool)
         } else {
             let matched = if generation.sites.is_empty() {
                 None
             } else {
-                authority.and_then(|host| {
-                    generation
-                        .sites
-                        .iter()
-                        .find(|(name, _)| host.host().eq_ignore_ascii_case(name))
-                })
+                host.as_deref()
+                    .and_then(|host| generation.sites.iter().find(|(name, _)| host == name))
             };
             Target::Static(matched.map_or(&self.default_site, |(_, site)| site).clone())
         };

@@ -38,6 +38,8 @@ TCP TLS selects the chain during the handshake using SNI. HTTP Host routing then
 
 The reloadable `jpm_hosts` array lets [Japka Proxy Manager](https://github.com/avivgr/japka-proxy-manager) configure HTTPS and HTTP behavior alongside proxy routes. Each entry has a `host` pattern and can enable `tls`, `force_https`, `hsts`, and `hsts_subdomains`. A TLS entry needs a matching entry in `tls.hosts`. Force HTTPS returns 301 and preserves the path and query. To respond without proxying, add an `action` of `{"type":"not_found"}` or a redirect action with `type`, `status`, `target`, and `preserve_path`. `japka config show` and `japka config plan` report these host settings.
 
+Force HTTPS and redirects that preserve the path return HTTP 400 for the asterisk request target used by server-wide OPTIONS.
+
 For ACME HTTP-01, set `JPM_ACME_WEBROOT` to the directory that holds the challenge token files. For Certbot webroot mode, this is the `.well-known/acme-challenge` subdirectory inside the webroot configured in Certbot. Japka serves token requests over HTTP before it applies per-host Force HTTPS. Leave the global `JAPKA_HTTPS_REDIRECT` unset for this setup. When `JPM_ACME_WEBROOT` is set, HTTPS requests also require an opted-in host, a named certificate and a matching SNI name. Use DNS-01 to obtain wildcard certificates.
 
 ## Verify HTTPS protocols

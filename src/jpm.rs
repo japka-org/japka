@@ -74,7 +74,20 @@ pub fn validate_hosts(mut hosts: Vec<Host>) -> io::Result<Vec<Host>> {
 impl Host {
     pub fn respond(&self, secure: bool, host: Option<&str>, req: &Request) -> Option<Response> {
         let path = req.uri().path_and_query().map_or("/", |path| path.as_str());
-        if self.force_https && !secure {
+        let force_https = self.force_https && !secure;
+        if (force_https
+            || matches!(
+                self.action,
+                Some(Action::Redirect {
+                    preserve_path: true,
+                    ..
+                })
+            ))
+            && !path.starts_with('/')
+        {
+            return Some(error_page(StatusCode::BAD_REQUEST));
+        }
+        if force_https {
             return host.map(|host| redirect(301, &format!("https://{host}{path}")));
         }
         match self.action.as_ref()? {
@@ -152,4 +165,40 @@ pub async fn acme(root: &Path, method: &Method, path: &str) -> Option<Response> 
             .body(body)
             .unwrap(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirects_only_append_path_form_request_targets() {
+        for (config, expected_location) in [
+            (
+                r#"{"host":"docs.test","tls":true,"force_https":true}"#,
+                "https://docs.test/guide?edition=2",
+            ),
+            (
+                r#"{"host":"docs.test","action":{"type":"redirect","status":308,"target":"https://manual.test","preserve_path":true}}"#,
+                "https://manual.test/guide?edition=2",
+            ),
+        ] {
+            let policy: Host = serde_json::from_str(config).unwrap();
+            let normal = Request::builder()
+                .uri("/guide?edition=2")
+                .body(Body::empty())
+                .unwrap();
+            let response = policy.respond(false, Some("docs.test"), &normal).unwrap();
+            assert_eq!(response.headers()[header::LOCATION], expected_location);
+
+            let options = Request::builder()
+                .method(Method::OPTIONS)
+                .uri("*")
+                .body(Body::empty())
+                .unwrap();
+            let response = policy.respond(false, Some("docs.test"), &options).unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert!(!response.headers().contains_key(header::LOCATION));
+        }
+    }
 }

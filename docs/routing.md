@@ -13,11 +13,34 @@ japka
 
 Route hosts accept exact names and leading wildcards such as `*.example.test`. Exact hosts take priority, followed by the longest wildcard suffix, then routes without a host. Within each group the longest matching path prefix wins. A wildcard route can match multiple subdomain labels and does not match the bare suffix. Host matching is case insensitive and ignores the request authority's port. Prefixes start and end with a slash and match the normalized incoming URI path (requests containing `..` traversal segments are rejected with 400). Japka forwards the original path and query and serves files from the matching site root (or `DOCUMENT_ROOT` for an unmatched host) when no proxy rule matches. Duplicate host/prefix pairs, empty pools, and prefixes containing `?` or `#` fail startup. If both variables are set, Japka adds `UPSTREAMS` as a host-independent `/api/` route alongside the JSON rules. Defining the same host-independent prefix in `JAPKA_ROUTES` then creates a duplicate. When the configuration file supplies a `routes` array, it replaces both environment settings. With no configured proxy routes, all paths go to the static handler. To add a file-defined route while preserving inherited routes, see the [review example](config-review.md#add-a-route-and-keep-inherited-routes).
 
-Bare upstream addresses and `http://` URLs use plaintext HTTP/1.1. HTTPS upstreams also use HTTP/1.1 over TLS. Japka sends the selected upstream's configured hostname and explicit port in the `Host` header for both protocols, including on HTTP health probes.
+Bare upstream addresses and `http://` URLs use plaintext HTTP/1.1. HTTPS upstreams also use HTTP/1.1 over TLS. By default, Japka sends the selected upstream's configured hostname and explicit port in the `Host` header for both protocols.
 
 When upgrading from Japka 0.4.3 or earlier, update any plaintext backend that requires the literal `Host: backend` to accept its configured upstream authority (for example, `orders.internal:8080`). This also applies to the backend’s health endpoint.
 
 The default, `JAPKA_HTTP_BALANCE=round_robin`, rotates through equal-weight upstreams. Least connections counts outstanding proxied HTTP requests, including response bodies in flight. It selects the least busy peer and rotates ties. The plain listener and encrypted transports share pool state. With active checks enabled, selection skips unhealthy peers. By default each forwarded request selects one peer. Upstream TCP connection establishment times out after five seconds. A transport error before the upstream response headers arrive returns 502. If those headers take more than 60 seconds, Japka returns 504. Once the headers arrive, Japka streams the response body.
+
+## Forward the public host
+
+Set `"preserve_host": true` on a route when the application needs the public hostname to select a virtual host or build a redirect. Japka forwards the validated incoming authority, including any explicit port, as the upstream HTTP `Host`. Only the matching route controls this header. Set the flag on each prefix that needs it, including custom locations.
+
+For example, with a backend on port 9001 that echoes its `Host` header, start Japka from a directory containing `public/`.
+
+```sh
+export JAPKA_ROUTES='[
+  {"host":"app.example","prefix":"/","upstreams":["127.0.0.1:9001"],"preserve_host":true},
+  {"host":"app.example","prefix":"/internal/","upstreams":["127.0.0.1:9001"]}
+]'
+japka
+```
+
+From another shell, both requests return 200. The first response body is `app.example:8080`. The longer `/internal/` route uses the default and returns `127.0.0.1:9001`.
+
+```sh
+curl --noproxy '*' --resolve app.example:8080:127.0.0.1 http://app.example:8080/
+curl --noproxy '*' --resolve app.example:8080:127.0.0.1 http://app.example:8080/internal/
+```
+
+The same flag works in the `routes` array in `JAPKA_CONFIG`. With preservation enabled, a retry forwards the same incoming authority to the next peer. When the flag is false or omitted, each attempt sends its selected peer's authority. Requests without an incoming authority and HTTP health probes always use the selected peer's authority. The upstream URL determines the connection destination, TLS server name and certificate verification in both modes.
 
 ## How a request reaches its destination
 
@@ -38,7 +61,7 @@ flowchart TD
 
 - **Forwarding headers**: Japka does not inject or strip `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, or `Forwarded`. Do not rely on client-supplied forwarding headers in backends unless an upstream edge proxy sanitizes them.
 - **No built-in authentication or request body size limit**: Enforce authentication and upload size limits at the backend or an upstream gateway.
-- **Host validation**: Duplicate `Host` headers, `@` userinfo in `Host` or URI authority, and mismatched URI authority vs. `Host` headers are rejected with HTTP 400.
+- **Host validation**: Japka returns HTTP 400 for duplicate `Host` headers, userinfo or an invalid port in the authority, or a disagreement between the URI authority and `Host`.
 
 ## Upstream HTTPS and mutual TLS
 

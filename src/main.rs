@@ -61,6 +61,7 @@ fn error_page(code: StatusCode) -> Response {
 struct Pool {
     client: upstream::Transport,
     failover: bool,
+    preserve_host: bool,
     servers: Vec<upstream::Endpoint>,
     healthy: Vec<std::sync::atomic::AtomicBool>,
     next: AtomicUsize,
@@ -138,7 +139,7 @@ impl Drop for Lease {
     }
 }
 
-async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
+async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) -> Response {
     if routing::has_traversal_segment(req.uri().path()) {
         return error_page(StatusCode::BAD_REQUEST);
     }
@@ -193,8 +194,12 @@ async fn proxy(pool: Arc<Pool>, mut req: Request) -> Response {
     let mut retry = replayable.then(|| Request::from_parts(parts.clone(), Body::empty()));
     let mut req = Request::from_parts(parts, body);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let preserved_host = authority.filter(|_| pool.preserve_host);
     let result = loop {
-        let result = pool.client.send(&pool.servers[index], req, deadline).await;
+        let result = pool
+            .client
+            .send(&pool.servers[index], req, preserved_host.as_ref(), deadline)
+            .await;
         if matches!(&result, Err(upstream::RequestError::Connect(_)))
             && let Some(next_request) = retry.take()
             && let Some((next_index, next_lease)) = pool.select(Some(index))
@@ -528,35 +533,29 @@ impl Dispatch {
                 managed
             };
         let acme_root = self.acme_root.clone();
-        let pool = routing::pick(
-            &generation.routes,
-            req.uri().path(),
-            host_check.as_ref().ok().and_then(Option::as_ref),
-        );
+        let pool = routing::pick(&generation.routes, req.uri().path(), authority);
         let target = if let Some(pool) = pool {
             Target::Proxy(pool)
         } else {
             let matched = if generation.sites.is_empty() {
                 None
             } else {
-                host_check
-                    .as_ref()
-                    .ok()
-                    .and_then(|h| h.as_ref())
-                    .and_then(|host| {
-                        generation
-                            .sites
-                            .iter()
-                            .find(|(name, _)| host.host().eq_ignore_ascii_case(name))
-                    })
+                authority.and_then(|host| {
+                    generation
+                        .sites
+                        .iter()
+                        .find(|(name, _)| host.host().eq_ignore_ascii_case(name))
+                })
             };
             Target::Static(matched.map_or(&self.default_site, |(_, site)| site).clone())
         };
         let stream_chunk = self.stream_chunk;
         async move {
-            if let Err(status) = host_check {
-                error_page(status)
-            } else if !secure
+            let authority = match host_check {
+                Ok(authority) => authority,
+                Err(status) => return error_page(status),
+            };
+            if !secure
                 && let Some(root) = acme_root
                 && let Some(response) = jpm::acme(&root, req.method(), req.uri().path()).await
             {
@@ -583,14 +582,15 @@ impl Dispatch {
                         }
                         Target::Proxy(pool) => {
                             let mut req = req;
-                            let activity =
-                                req.extensions_mut().remove::<Arc<plain::peer::Activity>>();
-                            if let Some(activity) = activity
-                                && !websocket::requests_upgrade(req.headers())
-                            {
-                                activity.respond(proxy(pool, req)).await
+                            let activity = req
+                                .extensions_mut()
+                                .remove::<Arc<plain::peer::Activity>>()
+                                .filter(|_| !websocket::requests_upgrade(req.headers()));
+                            let response = proxy(pool, req, authority);
+                            if let Some(activity) = activity {
+                                activity.respond(response).await
                             } else {
-                                proxy(pool, req).await
+                                response.await
                             }
                         }
                         Target::Static(site) => {

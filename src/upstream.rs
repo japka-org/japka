@@ -215,10 +215,15 @@ impl Transport {
         &self,
         peer: &Endpoint,
         mut req: Request,
+        preserved_host: Option<&Authority>,
         deadline: Instant,
     ) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
-        req.headers_mut()
-            .insert(header::HOST, peer.host_header.clone());
+        let host = match preserved_host {
+            Some(authority) => header::HeaderValue::from_str(authority.as_str())
+                .map_err(|_| RequestError::InvalidUri)?,
+            None => peer.host_header.clone(),
+        };
+        req.headers_mut().insert(header::HOST, host);
         let mut parts = std::mem::take(req.uri_mut()).into_parts();
         parts.scheme = Some(peer.scheme.clone());
         parts.authority = Some(peer.authority.clone());
@@ -344,7 +349,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
 
-        let result = transport.send(&peer, req, Instant::now()).await;
+        let result = transport.send(&peer, req, None, Instant::now()).await;
         assert!(matches!(result, Err(RequestError::InvalidUri)));
     }
 
@@ -360,7 +365,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
 
         let (result, _stream) = timeout_at(deadline + Duration::from_secs(1), async {
-            tokio::join!(transport.send(&peer, req, deadline), async {
+            tokio::join!(transport.send(&peer, req, None, deadline), async {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 stream.read_u8().await.unwrap();
                 // Stall after the request arrives and keep the socket open through the deadline.

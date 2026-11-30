@@ -211,6 +211,11 @@
           "type": "string",
           "pattern": "^/(?:[^?#]*/)?$"
         },
+        "preserve_host": {
+          "description": "Send the validated incoming authority as Host, falling back to the selected upstream's\nauthority when the request has none.",
+          "type": "boolean",
+          "default": false
+        },
         "upstreams": {
           "description": "Ordered HTTP or HTTPS backend authorities.",
           "type": "array",

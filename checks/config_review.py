@@ -136,6 +136,15 @@ def check(work, backend):
     base.write_text('{"routes": null}')
     shown = cli(env, "show")["effective"]
     assert shown["routes_source"] == "environment" and shown["routes"][0]["host"] == "localhost"
+    assert shown["routes"][0]["preserve_host"] is False
+    next_file.write_text(json.dumps({"routes": [dict(inherited, preserve_host=True)]}))
+    host_plan = cli(env, "plan", base, next_file)
+    change, = host_plan["routes"]["changes"]
+    assert change["change"] == "modified" and change["after"] == dict(change["before"], preserve_host=True)
+    assert any("preserve_host false" in line and "preserve_host true" in line for line in host_plan["review"])
+    next_file.write_text(json.dumps({"routes": [dict(inherited, preserve_host="true")]}))
+    error = cli(dict(env, JAPKA_CONFIG=str(next_file)), "test", status=1)["diagnostics"][0]
+    assert error["path"] == "routes[0].preserve_host", error
     # Agents can seed an explicit list directly from the effective route definitions.
     explicit = shown["routes"]
     added = {"prefix": "/api/", "upstreams": [backend]}

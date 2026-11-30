@@ -16,13 +16,14 @@ import time
 from policy import request
 from reload import free_port, listening, publish, reload, wait_until
 from routing import JAPKA, launch, stop
-from security import clean_env
+from security import clean_env, raw_exchange, status_of
 
 
 class Origin(BaseHTTPRequestHandler):
     def do_GET(self):
         srv = self.server
         with srv.lock:
+            srv.hosts[self.path] = self.headers.get_all("Host", [])
             srv.calls[self.path] += 1
             n = srv.calls[self.path]
         if self.path.startswith("/api/burst"):
@@ -31,7 +32,11 @@ class Origin(BaseHTTPRequestHandler):
         body = (f"{srv.label}:{n}" if self.path.startswith("/api/burst") else srv.label).encode()
         if self.path == "/api/version":
             body = self.server.version
+        if self.path == "/api/redirect":
+            status = 302
         self.send_response(status)
+        if status == 302:
+            self.send_header("Location", "https://app.example:8443/sign-in?from=api")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "private" if "private" in self.path else "public, max-age=30")
         self.end_headers()
@@ -58,6 +63,7 @@ class OriginServer(ThreadingHTTPServer):
 def origin(label, port=0, tls=None):
     with OriginServer(("127.0.0.1", port), Origin) as srv:
         srv.label, srv.calls, srv.lock, srv.healthy = label, Counter(), Lock(), True
+        srv.hosts = {}
         srv.started, srv.release, srv.version = Event(), Event(), b"old"
         if tls:
             srv.socket = tls.wrap_socket(srv.socket, server_side=True)
@@ -166,6 +172,41 @@ def pooled_http(root):
             thread.join()
 
 
+def preserve_host(root):
+    with origin("app") as o, socket.socket() as refused:
+        refused.connect(o.server_address)
+        peer = f"127.0.0.1:{o.server_port}"
+        peers = [f"127.0.0.1:{refused.getsockname()[1]}", peer]
+        # Each route starts with the refused peer so its first GET exercises failover.
+        routes = [
+            {"prefix": "/api/", "upstreams": peers, "failover": True, "preserve_host": True},
+            {"host": "app.example", "prefix": "/api/internal/", "upstreams": peers, "failover": True},
+        ]
+        public = "app.example:8443"
+        with start(root, "", JAPKA_ROUTES=json.dumps(routes)) as port:
+            path = "/api/redirect"
+            status, headers, body = request(port, path, headers={"Host": public})
+            assert (status, body) == (302, b"app"), (status, body)
+            assert headers["location"] == "https://app.example:8443/sign-in?from=api", headers
+            assert headers["cache-control"] == "public, max-age=30", headers
+            assert o.hosts[path] == [public], o.hosts
+
+            path = "/api/internal/item"
+            status, _, body = request(port, path, headers={"Host": public})
+            assert (status, body) == (200, b"app"), (status, body)
+            assert o.hosts[path] == [peer], o.hosts
+
+            response = raw_exchange(port, b"GET /api/hostless HTTP/1.0\r\n\r\n")
+            assert status_of(response) == 200 and response.endswith(b"\r\n\r\napp"), response
+            assert o.hosts["/api/hostless"] == [peer], o.hosts
+
+            path = "/api/invalid"
+            for target, host in ((f"http://other.example{path}", public), (path, "app.example:65536")):
+                status, _, _ = request(port, target, headers={"Host": host})
+                assert status == 400 and o.calls[path] == 0, (target, host, status, o.calls)
+    print("Route-level Host preservation, failover, authority validation and redirect headers passed")
+
+
 def health(root):
     for mode in ("round_robin", "least_connections"):
         with origin("a") as a, origin("b") as b:
@@ -250,6 +291,7 @@ def tls(root):
         peer = f"https://localhost:{o.server_port}"
         status, body, entry = logged_request(root, peer, **ca)
         assert (status, body) == (200, b"encrypted") and "upstream_tls_error" not in entry, entry
+        assert o.hosts["/api/test?query=example"] == [f"localhost:{o.server_port}"], o.hosts
         for target, settings, expected in (
             (peer.replace("localhost", "127.0.0.1"), ca,
              "certificate does not match the upstream hostname"),
@@ -267,9 +309,18 @@ def tls(root):
             status, body, entry = logged_request(root, peer, **ca)
             assert status == 502 and b"502 Bad Gateway" in body, (version, status, body)
             assert entry.get("upstream_tls_error") == expected and expected.encode() not in body, entry
-        with start(root, peer, **ca, **identity, JAPKA_HEALTH_PATH="/ready", JAPKA_HEALTH_INTERVAL_SECS="1") as port:
+        sni = []
+        ctx.set_servername_callback(lambda sock, name, context: sni.append(name))
+        routes = [{"prefix": "/api/", "upstreams": [peer], "preserve_host": True}]
+        with start(root, "", **ca, **identity, JAPKA_ROUTES=json.dumps(routes),
+                   JAPKA_HEALTH_PATH="/ready", JAPKA_HEALTH_INTERVAL_SECS="1") as port:
             eventually(lambda: o.calls["/ready"] > 0)
-            assert request(port, "/api/test")[2] == b"encrypted"
+            assert o.hosts["/ready"] == [f"localhost:{o.server_port}"], o.hosts
+            public = "app.example:8443"
+            status, _, body = request(port, "/api/test", headers={"Host": public})
+            assert (status, body) == (200, b"encrypted"), (status, body)
+            assert o.hosts["/api/test"] == [public], o.hosts
+            assert set(sni) == {"localhost"}, sni
     with socket.socket() as listener, socket.socket() as refused:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -314,6 +365,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         pooled_http(root)
+        preserve_host(root)
         cache(root)
         health(root)
         keys = root / "certs"

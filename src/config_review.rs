@@ -150,8 +150,8 @@ impl Changes {
             let describe_value = |value: &Value| {
                 if label == "route" {
                     format!(
-                        "upstreams {} (failover {})",
-                        value["upstreams"], value["failover"]
+                        "upstreams {} (failover {}, preserve_host {})",
+                        value["upstreams"], value["failover"], value["preserve_host"]
                     )
                 } else if label == "proxy setting" {
                     format!(

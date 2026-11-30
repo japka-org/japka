@@ -133,15 +133,20 @@ fn strip_response_trailers(trailers: &mut HeaderMap, connection_options: &[heade
     }
 }
 
-fn strip_hop_headers(headers: &mut HeaderMap) {
-    strip_hop_headers_with(headers, |_| {});
+fn strip_hop_headers(headers: &mut HeaderMap) -> bool {
+    strip_hop_headers_with(headers, |_| {})
 }
 
-fn strip_hop_headers_with(headers: &mut HeaderMap, mut record: impl FnMut(&header::HeaderName)) {
+// Return true when stripping hides metadata from the shared cache's eligibility checks.
+fn strip_hop_headers_with(
+    headers: &mut HeaderMap,
+    mut record: impl FnMut(&header::HeaderName),
+) -> bool {
     // Most messages carry no hop-by-hop fields. One scan avoids a hash lookup per name.
     if !headers.keys().any(is_hop_header) {
-        return;
+        return false;
     }
+    let mut bypass_cache = headers.contains_key(header::TRAILER);
     if let header::Entry::Occupied(connection) = headers.entry(header::CONNECTION) {
         let (_, mut values) = connection.remove_entry_mult();
         let first = values.next().unwrap();
@@ -150,7 +155,9 @@ fn strip_hop_headers_with(headers: &mut HeaderMap, mut record: impl FnMut(&heade
             for name in connection_options(&value) {
                 if !is_protected_header(&name) {
                     record(&name);
-                    headers.remove(name);
+                    if headers.remove(&name).is_some() && !is_hop_header(&name) {
+                        bypass_cache = true;
+                    }
                 }
             }
         }
@@ -167,6 +174,7 @@ fn strip_hop_headers_with(headers: &mut HeaderMap, mut record: impl FnMut(&heade
     ] {
         headers.remove(name);
     }
+    bypass_cache
 }
 
 struct Lease(Arc<Pool>, usize);
@@ -226,7 +234,7 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
         return error_page(StatusCode::BAD_REQUEST);
     }
     *req.version_mut() = axum::http::Version::HTTP_11;
-    strip_hop_headers(req.headers_mut());
+    let bypass_cache = strip_hop_headers(req.headers_mut());
     let handshake = if upgrade {
         let Some(handshake) = websocket::Handshake::new(req.headers()) else {
             return error_page(StatusCode::BAD_REQUEST);
@@ -236,7 +244,7 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
     } else {
         None
     };
-    let cache_key = if handshake.is_some() {
+    let cache_key = if handshake.is_some() || bypass_cache {
         None
     } else {
         match pool.policy.cache_lookup(&req) {
@@ -291,7 +299,7 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
             // Upstreams use HTTP/1.1. Only a chunked response can carry trailers.
             let may_have_trailers = response.body().size_hint().exact().is_none();
             let mut connection_options = Vec::new();
-            strip_hop_headers_with(response.headers_mut(), |name| {
+            let bypass_cache = strip_hop_headers_with(response.headers_mut(), |name| {
                 if may_have_trailers {
                     connection_options.push(name.clone());
                 }
@@ -313,6 +321,7 @@ async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) 
             } else {
                 response.map(Body::new)
             };
+            let cache_key = cache_key.filter(|_| !bypass_cache);
             pool.policy.cache_response(cache_key, response).await
         }
         Err(upstream::RequestError::InvalidUri) => return error_page(StatusCode::BAD_REQUEST),

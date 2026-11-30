@@ -49,6 +49,9 @@ class Backend(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "session=upstream")
         if self.path == "/api/vary":
             self.send_header("Vary", "Authorization")
+        if self.path == "/api/connection-option":
+            self.send_header("Connection", "Example-Option")
+            self.send_header("Example-Option", "origin")
         if self.path == "/api/stale":
             self.send_header("Age", "61")
         if self.path == "/api/slow-origin":
@@ -98,6 +101,10 @@ def cache_checks(root, backend):
         for header in ("Authorization", "Cookie", "If-Match", "Range", "Cache-Control",
                        "X-Forwarded-For", "X-Session"):
             assert request(port, path, headers={header: "test"})[2] != first
+        status, _, independent = request(port, path, headers={
+            "Connection": "Example-Option", "Example-Option": "client",
+        })
+        assert status == 200 and independent != first
         assert request(port, path)[2] == first
         assert request(port, path, method="HEAD")[0] == 200
         assert request(port, path, method="POST")[0] == 200
@@ -110,7 +117,7 @@ def cache_checks(root, backend):
         assert status == 200 and "age" in headers and cached == original
         assert backend.RequestHandlerClass.calls[path] == 1
 
-        for name in ("private", "no-cache", "cookie", "vary", "stale", "oversized"):
+        for name in ("private", "no-cache", "cookie", "vary", "stale", "oversized", "connection-option"):
             path = f"/api/{name}"
             assert request(port, path)[2] != request(port, path)[2], name
 

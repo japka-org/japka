@@ -188,8 +188,52 @@ pub fn normalize_path(path: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
-pub fn has_traversal_segment(path: &str) -> bool {
+fn has_traversal_segment(path: &str) -> bool {
     path.split('/').any(|s| s == "..")
+}
+
+fn percent_octet(bytes: &[u8]) -> Option<u8> {
+    let high = (*bytes.first()? as char).to_digit(16)? as u8;
+    let low = (*bytes.get(1)? as char).to_digit(16)? as u8;
+    Some((high << 4) | low)
+}
+
+fn decode_routing_path(path: &str, separators: bool) -> std::borrow::Cow<'_, str> {
+    if !(path.contains('%') || separators && path.contains('\\')) {
+        return path.into();
+    }
+    let bytes = path.as_bytes();
+    let mut output = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        let replacement = match bytes[index] {
+            b'%' => match percent_octet(&bytes[index + 1..]) {
+                Some(value) if value.is_ascii_alphanumeric() || b"-._~".contains(&value) => {
+                    Some((value, 3))
+                }
+                Some(b'/' | b'\\') if separators => Some((b'/', 3)),
+                _ => None,
+            },
+            b'\\' if separators => Some((b'/', 1)),
+            _ => None,
+        };
+        if let Some((byte, length)) = replacement {
+            output.extend_from_slice(&bytes[start..index]);
+            output.push(byte);
+            index += length;
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    if start == 0 {
+        return path.into();
+    }
+    output.extend_from_slice(&bytes[start..]);
+    String::from_utf8(output)
+        .expect("routing replaces only ASCII path bytes")
+        .into()
 }
 
 pub fn load(
@@ -208,10 +252,11 @@ pub fn load(
                 "expected a /prefix/ without a query or fragment",
             ));
         }
-        if normalize_path(&d.prefix) != d.prefix {
+        let prefix = decode_routing_path(&d.prefix, false);
+        if normalize_path(&prefix) != prefix || decode_routing_path(&d.prefix, true) != prefix {
             return Err(crate::settings::field_error(
                 format!("routes[{index}].prefix"),
-                "expected a normalized path prefix without repeated slashes or dot segments",
+                "expected a normalized path prefix without repeated slashes, dot segments, or ambiguous separators",
             ));
         }
         if d.upstreams.is_empty() {
@@ -230,7 +275,7 @@ pub fn load(
             .transpose()?;
         if routes
             .iter()
-            .any(|r: &Route| r.prefix == d.prefix && r.host == host)
+            .any(|r: &Route| r.prefix == prefix && r.host == host)
         {
             return Err(io::Error::other(format!(
                 "duplicate virtual host and prefix: host={} prefix={}",
@@ -260,7 +305,7 @@ pub fn load(
         routes.push(Route {
             host,
             probes: Vec::new(),
-            prefix: d.prefix,
+            prefix: prefix.into_owned(),
             pool: Arc::new(Pool {
                 servers,
                 failover: d.failover,
@@ -287,21 +332,40 @@ pub fn load(
     Ok(routes)
 }
 
-pub fn pick(routes: &[Route], path: &str, host: Option<&str>) -> Option<Arc<Pool>> {
+pub fn pick(
+    routes: &[Route],
+    path: &str,
+    host: Option<&str>,
+) -> Result<Option<Arc<Pool>>, StatusCode> {
     if routes.is_empty() {
-        return None;
+        return Ok(None);
     }
+    let canonical = decode_routing_path(path, false);
+    let selected = pick_route(routes, &canonical, host);
+    let with_separators = decode_routing_path(path, true);
+    if with_separators != canonical {
+        let alternate = pick_route(routes, &with_separators, host);
+        if alternate.map(std::ptr::from_ref) != selected.map(std::ptr::from_ref)
+            || (alternate.is_some() && has_traversal_segment(&with_separators))
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    if selected.is_some() && has_traversal_segment(&canonical) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(selected.map(|route| route.pool.clone()))
+}
+
+fn pick_route<'a>(routes: &'a [Route], path: &str, host: Option<&str>) -> Option<&'a Route> {
     let path = normalize_path(path);
-    routes
-        .iter()
-        .find(|route| {
-            path.starts_with(&route.prefix)
-                && route
-                    .host
-                    .as_ref()
-                    .is_none_or(|expected| host.is_some_and(|h| host_matches(expected, h)))
-        })
-        .map(|route| route.pool.clone())
+    routes.iter().find(|route| {
+        path.starts_with(&route.prefix)
+            && route
+                .host
+                .as_ref()
+                .is_none_or(|expected| host.is_some_and(|h| host_matches(expected, h)))
+    })
 }
 
 fn parse_clean_authority(raw: &str) -> Option<Authority> {
@@ -387,6 +451,53 @@ mod tests {
         assert_eq!(normalize_path("//api//users/"), "/api/users/");
         assert!(has_traversal_segment("/api/../secret"));
         assert!(!has_traversal_segment("/api/..hidden"));
+    }
+
+    #[test]
+    fn path_encodings_keep_route_selection_consistent() {
+        let settings = serde_json::from_str::<config::ProxyConfig>(
+            r#"{"balance":"round_robin","health_interval_secs":0,"health_path":null}"#,
+        )
+        .unwrap()
+        .resolve()
+        .unwrap();
+        let definitions = serde_json::from_str(
+            r#"[
+                {"prefix":"/api/","upstreams":["127.0.0.1:9001"]},
+                {"prefix":"/api/docs/","upstreams":["127.0.0.1:9002"]}
+            ]"#,
+        )
+        .unwrap();
+        let routes = load(
+            definitions,
+            &policy::Policies::from_env().unwrap(),
+            &settings,
+            false,
+            None,
+        )
+        .unwrap();
+
+        let docs = pick(&routes, "/api/docs/book", None).unwrap().unwrap();
+        for path in [
+            "/api/%64ocs/book",
+            "/api/docs/part%2Fnotes%20today",
+            "/api/docs/chapter%2etxt",
+        ] {
+            assert!(Arc::ptr_eq(
+                &docs,
+                &pick(&routes, path, None).unwrap().unwrap()
+            ));
+        }
+        for path in [
+            "/api/docs%2Fbook",
+            "/api/docs%5cbook",
+            "/api/docs/current/%2e%2e/book",
+        ] {
+            assert!(matches!(
+                pick(&routes, path, None),
+                Err(StatusCode::BAD_REQUEST)
+            ));
+        }
     }
 
     #[test]

@@ -168,7 +168,7 @@ def check(work, backend):
     assert cli(dict(env, JAPKA_CONFIG=str(other)), "test", status=1)["status"] == "invalid"
     other.write_text('{"routes":[{"prefix":"/x/","upstreams":[]}]}')
     assert cli(dict(env, JAPKA_CONFIG=str(other)), "test", status=1)["diagnostics"][0]["path"] == "routes[0].upstreams"
-    for prefix in ("/docs//", "/docs/./"):
+    for prefix in ("/docs//", "/docs/./", "/docs/%2e/", "/docs%2fguide/"):
         other.write_text(json.dumps({"routes": [dict(added, prefix=prefix)]}))
         error = cli(dict(env, JAPKA_CONFIG=str(other)), "test", status=1)["diagnostics"][0]
         assert error["path"] == "routes[0].prefix" and "normalized" in error["message"], error

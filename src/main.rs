@@ -221,9 +221,6 @@ impl HttpBody for ProxyBody {
 }
 
 async fn proxy(pool: Arc<Pool>, mut req: Request, authority: Option<Authority>) -> Response {
-    if routing::has_traversal_segment(req.uri().path()) {
-        return error_page(StatusCode::BAD_REQUEST);
-    }
     let upgrade = websocket::requests_upgrade(req.headers());
     if upgrade
         && (req.method() != axum::http::Method::GET
@@ -628,18 +625,17 @@ impl Dispatch {
                 managed
             };
         let acme_root = self.acme_root.clone();
-        let pool = routing::pick(&generation.routes, req.uri().path(), host.as_deref());
-        let target = if let Some(pool) = pool {
-            Target::Proxy(pool)
-        } else {
-            let matched = if generation.sites.is_empty() {
-                None
-            } else {
-                host.as_deref()
-                    .and_then(|host| generation.sites.iter().find(|(name, _)| host == name))
-            };
-            Target::Static(matched.map_or(&self.default_site, |(_, site)| site).clone())
-        };
+        let target =
+            routing::pick(&generation.routes, req.uri().path(), host.as_deref()).map(|pool| {
+                if let Some(pool) = pool {
+                    Target::Proxy(pool)
+                } else {
+                    let matched = host
+                        .as_deref()
+                        .and_then(|host| generation.sites.iter().find(|(name, _)| host == name));
+                    Target::Static(matched.map_or(&self.default_site, |(_, site)| site).clone())
+                }
+            });
         let stream_chunk = self.stream_chunk;
         async move {
             let authority = match host_check {
@@ -663,7 +659,8 @@ impl Dispatch {
                     response
                 } else {
                     match target {
-                        Target::Proxy(_)
+                        Err(status) => error_page(status),
+                        Ok(Target::Proxy(_))
                             if req
                                 .extensions()
                                 .get::<plain::Transport>()
@@ -671,7 +668,7 @@ impl Dispatch {
                         {
                             error_page(StatusCode::NOT_FOUND)
                         }
-                        Target::Proxy(pool) => {
+                        Ok(Target::Proxy(pool)) => {
                             let mut req = req;
                             let activity = req
                                 .extensions_mut()
@@ -684,7 +681,7 @@ impl Dispatch {
                                 response.await
                             }
                         }
-                        Target::Static(site) => {
+                        Ok(Target::Static(site)) => {
                             static_io::serve_static(
                                 site.root,
                                 site.files,

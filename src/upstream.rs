@@ -12,6 +12,7 @@ use tokio::time::{Instant, timeout_at};
 pub struct Endpoint {
     pub scheme: Scheme,
     pub authority: Authority,
+    host_header: header::HeaderValue,
 }
 
 impl Endpoint {
@@ -29,18 +30,13 @@ impl Endpoint {
         {
             return Err(io::Error::other("invalid upstream authority"));
         }
-        Ok(Self { scheme, authority })
-    }
-
-    pub fn host_header(&self) -> header::HeaderValue {
-        if self.scheme == Scheme::HTTPS {
-            self.authority
-                .as_str()
-                .parse()
-                .expect("validated authority")
-        } else {
-            header::HeaderValue::from_static("backend")
-        }
+        let host_header =
+            header::HeaderValue::from_str(authority.as_str()).map_err(io::Error::other)?;
+        Ok(Self {
+            scheme,
+            authority,
+            host_header,
+        })
     }
 }
 
@@ -177,7 +173,8 @@ impl Transport {
         mut req: Request,
         deadline: Instant,
     ) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
-        req.headers_mut().insert(header::HOST, peer.host_header());
+        req.headers_mut()
+            .insert(header::HOST, peer.host_header.clone());
         let mut parts = std::mem::take(req.uri_mut()).into_parts();
         parts.scheme = Some(peer.scheme.clone());
         parts.authority = Some(peer.authority.clone());
@@ -228,7 +225,7 @@ impl Health {
                                 .expect("validated health URI");
                             let req = Request::builder()
                                 .uri(uri)
-                                .header(header::HOST, peer.host_header())
+                                .header(header::HOST, peer.host_header.clone())
                                 .body(Body::empty())
                                 .unwrap();
                             pool.client

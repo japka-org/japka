@@ -103,11 +103,11 @@ class KeepAliveOrigin(BaseHTTPRequestHandler):
         pass
 
 
-def pooled_get(port, path):
+def pooled_get(port, path, authority):
     status, _, body = request(port, path)
     assert status == 200, (status, body)
     source, host, target = body.decode().split()
-    assert (host, target) == ("backend", path), (host, target)
+    assert (host, target) == (authority, path), (host, target)
     return source
 
 
@@ -122,18 +122,18 @@ def pooled_reload(root, peer):
         proc = subprocess.Popen([JAPKA], env=env, stderr=output)
     try:
         wait_until(proc, logfile, "pooled listener ready", lambda: listening(port))
-        original = pooled_get(port, "/api/before-reload")
-        assert pooled_get(port, "/api/warm") == original
+        original = pooled_get(port, "/api/before-reload", peer)
+        assert pooled_get(port, "/api/warm", peer) == original
 
         publish(config, {"routes": [{"prefix": "/api/", "upstreams": []}]})
         reload(proc, logfile, b"Japka reload rejected:")
-        assert pooled_get(port, "/api/after-rejected-reload") == original
+        assert pooled_get(port, "/api/after-rejected-reload", peer) == original
 
         publish(config, {"routes": [{"prefix": "/api/", "upstreams": [peer]}]})
         reload(proc, logfile, b"Japka configuration reloaded")
-        current = pooled_get(port, "/api/after-reload")
+        current = pooled_get(port, "/api/after-reload", peer)
         assert current != original
-        assert pooled_get(port, "/api/reuse-after-reload") == current
+        assert pooled_get(port, "/api/reuse-after-reload", peer) == current
     finally:
         stop(proc)
     print("A rejected reload kept the warm HTTP pool and an accepted reload created a reusable pool")
@@ -148,15 +148,15 @@ def pooled_http(root):
         try:
             with start(root, peer) as port:
                 # Each request opens a fresh downstream connection. The upstream stays reusable.
-                first = pooled_get(port, "/api/item?x=1&x=2")
-                assert pooled_get(port, "/api/retire") == first
-                second = pooled_get(port, "/api/item?x=3")
+                first = pooled_get(port, "/api/item?x=1&x=2", peer)
+                assert pooled_get(port, "/api/retire", peer) == first
+                second = pooled_get(port, "/api/item?x=3", peer)
                 assert second != first
                 assert request(port, "/api/disconnect")[0] == 502
                 assert srv.disconnects == [second], srv.disconnects
-                recovered = pooled_get(port, "/api/after-error")
+                recovered = pooled_get(port, "/api/after-error", peer)
                 assert recovered != second
-                assert pooled_get(port, "/api/reuse-after-error") == recovered
+                assert pooled_get(port, "/api/reuse-after-error", peer) == recovered
                 assert request(port, "/outside-route")[0] == 404
             print("Pooled keep-alive, origin-form query, retirement and recovery without replay passed")
             if os.name == "posix":

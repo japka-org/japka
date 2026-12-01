@@ -590,7 +590,7 @@ struct Dispatch {
     live: reload::Live,
     default_site: sites::Site,
     stream_chunk: usize,
-    acme_root: Option<PathBuf>,
+    acme_root: Option<Arc<jpm::AcmeRoot>>,
 }
 
 impl Dispatch {
@@ -652,7 +652,7 @@ impl Dispatch {
             };
             if !secure
                 && let Some(root) = acme_root
-                && let Some(response) = jpm::acme(&root, req.method(), req.uri().path()).await
+                && let Some(response) = jpm::acme(root, req.method(), req.uri().path()).await
             {
                 response
             } else if sni_mismatch {
@@ -753,7 +753,8 @@ async fn run(
         live: live.clone(),
         default_site,
         stream_chunk,
-        acme_root: env::var_os("JPM_ACME_WEBROOT").map(PathBuf::from),
+        acme_root: env::var_os("JPM_ACME_WEBROOT")
+            .map(|path| Arc::new(jpm::AcmeRoot::new(path.into()))),
     });
     let fallback = dispatch.clone();
     let app = Router::new().fallback_service(tower::service_fn(move |req| {

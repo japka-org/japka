@@ -765,10 +765,10 @@ def check_managed_hosts(root, backend):
     changed = plan["jpm_hosts"]["changes"][0]
     assert changed["before"]["hsts"] and not changed["after"]["hsts"]
 
-    def plain_request(host, target="/"):
+    def plain_request(host, target="/", method="GET"):
         conn = HTTPConnection("127.0.0.1", plain, timeout=5)
         try:
-            conn.request("GET", target, headers={"Host": host})
+            conn.request(method, target, headers={"Host": host})
             res = conn.getresponse()
             return res.status, res.headers, res.read()
         finally:
@@ -799,6 +799,19 @@ def check_managed_hosts(root, backend):
             assert secure_request("plain.apps.test", name)[0] == 421
             assert plain_request(name, "/.well-known/acme-challenge/test-token")[2] == b"challenge response"
             assert plain_request(name, "/.well-known/acme-challenge/absent")[0] == 404
+            challenge = "/.well-known/acme-challenge/"
+            status, headers, body = plain_request(name, challenge + "test-token", "HEAD")
+            assert status == 200 and int(headers["Content-Length"]) == len(b"challenge response") and not body
+            largest = b"x" * 8192
+            (token_dir / "large-token").write_bytes(largest)
+            assert plain_request(name, challenge + "large-token")[2] == largest
+            (token_dir / "large-token").write_bytes(largest + b"x")
+            assert plain_request(name, challenge + "large-token")[0] == 404
+            pinned = token_dir.rename(root / "original-tokens")
+            token_dir.mkdir()
+            (token_dir / "test-token").write_text("replacement")
+            (pinned / "test-token").write_text("renewed")
+            assert plain_request(name, challenge + "test-token")[2] == b"renewed"
             assert plain_request("missing.test")[0] == 404
             status, headers, _ = plain_request("redirect.test", "/shop?q=1")
             assert status == 308 and headers["Location"] == "https://target.test/shop?q=1"

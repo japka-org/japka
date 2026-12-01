@@ -42,6 +42,8 @@ Force HTTPS and redirects that preserve the path return HTTP 400 for the asteris
 
 For ACME HTTP-01, set `JPM_ACME_WEBROOT` to the directory that holds the challenge token files. For Certbot webroot mode, this is the `.well-known/acme-challenge` subdirectory inside the webroot configured in Certbot. Japka serves token requests over HTTP before it applies per-host Force HTTPS. Leave the global `JAPKA_HTTPS_REDIRECT` unset for this setup. When `JPM_ACME_WEBROOT` is set, HTTPS requests also require an opted-in host, a named certificate and a matching SNI name. Use DNS-01 to obtain wildcard certificates.
 
+On the first token lookup that can open the challenge directory, Japka pins that directory for the lifetime of the process. Publish new tokens inside it. If you replace the directory itself, restart Japka to use the replacement. GET and HEAD accept regular files up to 8 KiB. Missing, oversized, and out-of-root targets return HTTP 404.
+
 ## Verify HTTPS protocols
 
 With a client that supports each protocol, request a known page on your HTTPS listener. Run the HTTP/3 check on a QUIC-capable listener configured with a single default certificate.

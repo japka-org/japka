@@ -63,7 +63,7 @@ impl StaticRoot {
         }
     }
 
-    pub(super) fn open(&self, path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    pub(crate) fn open(&self, path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]

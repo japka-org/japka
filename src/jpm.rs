@@ -4,9 +4,13 @@ use axum::{
     http::{Method, StatusCode, Uri, header},
     response::IntoResponse,
 };
-use std::{io, path::Path};
+use std::{
+    io::{self, Read},
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
-use crate::{Request, Response, error_page, routing};
+use crate::{Request, Response, error_page, routing, static_io::StaticRoot};
 
 #[derive(Clone, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -136,10 +140,51 @@ fn redirect(status: u16, target: &str) -> Response {
         .into_response()
 }
 
-pub async fn acme(root: &Path, method: &Method, path: &str) -> Option<Response> {
+const MAX_CHALLENGE_BYTES: u64 = 8192;
+
+pub struct AcmeRoot {
+    path: PathBuf,
+    directory: OnceLock<StaticRoot>,
+}
+
+impl AcmeRoot {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            directory: OnceLock::new(),
+        }
+    }
+
+    fn read_token(&self, token: &str, head: bool) -> io::Result<(u64, Body)> {
+        // Certbot can create the webroot after startup. Pin it on first use.
+        let root = match self.directory.get() {
+            Some(root) => root,
+            None => {
+                let opened = StaticRoot::new(self.path.canonicalize()?)?;
+                self.directory.get_or_init(|| opened)
+            }
+        };
+        let (file, metadata) = root.open(&root.path().join(token))?;
+        if !metadata.is_file() || metadata.len() > MAX_CHALLENGE_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if head {
+            return Ok((metadata.len(), Body::empty()));
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(MAX_CHALLENGE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_CHALLENGE_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok((bytes.len() as u64, Body::from(bytes)))
+    }
+}
+
+pub async fn acme(root: Arc<AcmeRoot>, method: &Method, path: &str) -> Option<Response> {
     let token = path.strip_prefix("/.well-known/acme-challenge/")?;
     if token.is_empty()
         || token.len() > 255
+        || (cfg!(windows) && crate::static_io::has_unsafe_windows_segment(token))
         || !token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -149,14 +194,12 @@ pub async fn acme(root: &Path, method: &Method, path: &str) -> Option<Response> 
     if !matches!(*method, Method::GET | Method::HEAD) {
         return Some(error_page(StatusCode::METHOD_NOT_ALLOWED));
     }
-    let Ok(bytes) = tokio::fs::read(root.join(token)).await else {
+    let head = *method == Method::HEAD;
+    let token = token.to_owned();
+    let Ok(Ok((length, body))) =
+        tokio::task::spawn_blocking(move || root.read_token(&token, head)).await
+    else {
         return Some(error_page(StatusCode::NOT_FOUND));
-    };
-    let length = bytes.len();
-    let body = if *method == Method::HEAD {
-        Body::empty()
-    } else {
-        Body::from(bytes)
     };
     Some(
         Response::builder()

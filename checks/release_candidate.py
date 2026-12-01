@@ -1,7 +1,7 @@
 """Exercise the HTTP contract of a packaged Japka binary or container image."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from hashlib import file_digest, sha256
 from http.client import HTTPConnection, HTTPException
 import json
@@ -9,13 +9,17 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import socket
+from socketserver import TCPServer
 import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
+from threading import Thread
 import time
 from uuid import uuid4
 import zipfile
+
+import release_backend
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -27,23 +31,6 @@ BACKEND_IMAGE = "python:alpine"
 PROXY_PREFIX = "/release-proxy/"
 PROXY_TARGET = PROXY_PREFIX + "item%2D42?q=a%2Bb&tag=one&tag=two"
 MOUNTED_BODY = b"Japka release check: mounted site\n"
-BACKEND_BODY = b"Japka release check: upstream "
-BACKEND_SCRIPT = """
-from http.server import BaseHTTPRequestHandler, HTTPServer
-import sys
-
-class Backend(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = bytes.fromhex(sys.argv[3]) + self.path.encode("ascii") + b"\\n"
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-with HTTPServer((sys.argv[1], int(sys.argv[2])), Backend) as server:
-    print(f"Backend listening on {server.server_port}", flush=True)
-    server.serve_forever()
-"""
 
 
 def run(*command, timeout=60, merge_stderr=False, **kwargs):
@@ -110,7 +97,7 @@ def bundled_checks(port, homepage, checks):
 def configured_checks(port, stop_backend, checks):
     response = wait_for(lambda: request(port, "/"), "mounted site HTTP response")
     expect_response(checks, "mounted_site", "/", response, 200, body=MOUNTED_BODY)
-    expected = BACKEND_BODY + PROXY_TARGET.encode("ascii") + b"\n"
+    expected = release_backend.BODY_PREFIX + PROXY_TARGET.encode("ascii") + b"\n"
     expect_response(
         checks, "forwarded_path_and_query", PROXY_TARGET, request(port, PROXY_TARGET),
         200, body=expected,
@@ -147,8 +134,15 @@ def assert_version(actual, version, checks):
     checks["version"] = actual
 
 
-def backend_command(host, port):
-    return ("-u", "-c", BACKEND_SCRIPT, host, str(port), BACKEND_BODY.hex())
+@contextmanager
+def native_backend():
+    with ExitStack() as running:
+        server = running.enter_context(TCPServer((HOST, 0), release_backend.Backend))
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        running.callback(worker.join)
+        running.callback(server.shutdown)
+        yield server.server_address[1], running.close
 
 
 def stop_process(process):
@@ -178,7 +172,7 @@ def native_process(command, listener_pattern, **kwargs):
                     return int(match[1]) if match else None
 
                 port = wait_for(bound_port, f"{command[0]} to bind a listener")
-                yield port, lambda: stop_process(process)
+                yield port
             except Exception as exc:
                 contents = log.read_text(encoding="utf-8", errors="replace").strip()
                 if contents:
@@ -214,13 +208,12 @@ def check_archive(archive, destination, work, version, homepage, checks):
     assert_version(run(binary, "--version", cwd=root, env=env), version, checks)
     env["LISTEN"] = f"{HOST}:0"
     listener_pattern = rf"Japka listening on http://{re.escape(HOST)}:(\d+)\s"
-    with native_process([binary], listener_pattern, cwd=root, env=env) as (port, _):
+    with native_process([binary], listener_pattern, cwd=root, env=env) as port:
         bundled_checks(port, homepage, checks)
-    backend = [sys.executable, *backend_command(HOST, 0)]
-    with native_process(backend, r"Backend listening on (\d+)\s") as (backend_port, stop_backend):
+    with native_backend() as (backend_port, stop_backend):
         site, config = write_fixture(work, f"{HOST}:{backend_port}")
         env.update(DOCUMENT_ROOT=str(site), JAPKA_CONFIG=str(config))
-        with native_process([binary], listener_pattern, cwd=root, env=env) as (port, _):
+        with native_process([binary], listener_pattern, cwd=root, env=env) as port:
             configured_checks(port, stop_backend, checks)
 
 
@@ -343,7 +336,8 @@ def check_image(image, runtime_name, work, version, homepage, checks):
         with runtime.japka(network, image) as port:
             bundled_checks(port, homepage, checks)
         with runtime.container(
-            *network, BACKEND_IMAGE, "python", *backend_command("0.0.0.0", BACKEND_PORT)
+            *network, BACKEND_IMAGE, "python", "-u", "-c",
+            Path(release_backend.__file__).read_text(encoding="utf-8"), str(BACKEND_PORT),
         ) as backend:
             def backend_ready():
                 return True if f"Backend listening on {BACKEND_PORT}" in runtime.run("logs", backend) else None

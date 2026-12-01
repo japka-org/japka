@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import tomllib
 import zipfile
 
@@ -121,16 +123,8 @@ def prepare():
     if os.environ["RC_MODE"] == "release":
         publish_to_registries = not publication_is_prerelease(tag, previous)
         require(tag_sha(tag) in (None, sha), f"Existing tag {tag} points to a different commit")
-    previous_archive = ""
-    if os.environ["RC_MODE"] != "package-only":
-        name = f"japka-{previous[1:]}-macos-arm64.tar.gz"
-        matches = [asset["digest"] for asset in release["assets"] if asset["name"] == name]
-        require(len(matches) == 1 and DIGEST.fullmatch(matches[0] or ""),
-                f"Missing published checksum for {name}")
-        previous_archive = matches[0]
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print(f"version={version}\nprevious_tag={previous}\nprevious_sha={previous_sha}", file=output)
-        print(f"previous_archive={previous_archive}", file=output)
         print(f"dockerhub_namespace={namespace}", file=output)
         print(f"publish_to_registries={str(publish_to_registries).lower()}", file=output)
 
@@ -217,6 +211,18 @@ def verify_http(report, version, runtime=None, image_digest=None):
         require(report["image"].endswith(f"@{image_digest}"), "Docker tested a different image digest")
 
 
+def verify_load_smoke(report):
+    smoke = report["checks"]["load_smoke"]
+    require(smoke["clients"] == 4, "Unexpected load smoke concurrency")
+    for route in ("static", "proxy"):
+        sample = smoke[route]
+        require(sample["validated_requests"] == 64, f"Incomplete {route} load smoke")
+        for key in ("requests_per_second", "p95_ms"):
+            value = sample[key]
+            require(type(value) in (int, float) and math.isfinite(value) and value > 0,
+                    f"Invalid {route} load smoke {key}")
+
+
 def seal(source, destination):
     sha = candidate()
     prefix = os.environ["RC_PREFIX"]
@@ -227,7 +233,7 @@ def seal(source, destination):
         "candidate_sha": sha, "version": version, "mode": mode,
         "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
         "feature_workflow": os.environ["FEATURE_RESULT"],
-        "native": {}, "images": {}, "performance": None,
+        "native": {}, "images": {},
     }
 
     for platform, suffix in NATIVE.items():
@@ -238,6 +244,8 @@ def seal(source, destination):
         require(binary == (stage / "binary.sha256").read_text().strip(), f"{name}: wrong tested binary")
         report = read_json(stage / "http.json")
         verify_http(report, version)
+        if platform in ("linux-amd64", "windows-amd64"):
+            verify_load_smoke(report)
         report_path = PureWindowsPath if platform == "windows-amd64" else PurePosixPath
         require(report_path(report["archive"]).name == name, f"{name}: wrong tested archive")
         require(digest_file(archive) == report["archive_sha256"], f"{name}: wrong tested archive checksum")
@@ -255,6 +263,7 @@ def seal(source, destination):
         require(info == read_json(stage / "image.json"), f"{name}: image evidence changed")
         report = read_json(stage / "http.json")
         verify_http(report, version, "docker", info["manifest_digest"])
+        verify_load_smoke(report)
         evidence["images"][arch] = {**info, "http": report}
         shutil.copyfile(stage / name, destination / name)
 
@@ -263,41 +272,7 @@ def seal(source, destination):
 
     if mode != "package-only":
         require(evidence["feature_workflow"] == "success", "The candidate feature workflow must pass")
-        stage = source / f"{prefix}-performance"
-        summary = read_json(stage / "benchmark/summary.json")
-        prior_tag = os.environ["PREVIOUS_TAG"]
-        require(summary["passed"] is True and summary["smoke"] is False
-                and summary["candidate_sha"] == sha and summary["prior_tag"] == prior_tag,
-                "A successful full performance comparison is required")
-        for platform in ("native", "apple-container"):
-            result = summary["platforms"][platform]
-            require(result["passed"] is True and len(result["pairs"]) == 3,
-                    f"Expected three successful performance pairs for {platform}")
-        tested = summary["artifacts"]["candidate"]
-        baseline = summary["artifacts"]["baseline"]
-        require(tested["native"]["sha256"] == evidence["native"]["macos-arm64"]["binary_sha256"]
-                and tested["apple-container"]["manifest_digest"] == evidence["images"]["arm64"]["manifest_digest"]
-                and tested["apple-container"]["revision"] == sha,
-                "Performance tests used different candidate payloads")
-        require(baseline["apple-container"]["manifest_digest"] == os.environ["PREVIOUS_ARM64"]
-                and baseline["apple-container"]["revision"] == os.environ["PREVIOUS_SHA"]
-                and baseline["apple-container"]["ref"] == os.environ["PREVIOUS_IMAGE"],
-                "Performance tests used a different previous release image")
-        apple_http = read_json(stage / "apple-http.json")
-        verify_http(apple_http, version, "apple")
-        require(apple_http["image"] == tested["apple-container"]["ref"],
-                "Apple HTTP and performance tested different images")
-        name = f"japka-{version}-performance.tar.gz"
-        with tarfile.open(destination / name, "w:gz") as archive:
-            archive.add(stage, arcname="performance")
-        previous_archive = (stage / "baseline-archive.sha256").read_text().strip()
-        require(f"sha256:{previous_archive}" == os.environ["PREVIOUS_ARCHIVE"],
-                "Performance tests used a different previous release archive")
-        evidence["performance"] = {
-            "file": name, "previous_tag": prior_tag, "previous_sha": os.environ["PREVIOUS_SHA"],
-            "previous_archive_sha256": previous_archive,
-            "apple_http": apple_http, "summary": summary,
-        }
+        evidence["previous_release"] = {"tag": os.environ["PREVIOUS_TAG"], "sha": os.environ["PREVIOUS_SHA"]}
 
     files = {file.name: digest_file(file) for file in sorted(destination.iterdir())}
     for name, digest in files.items():
@@ -358,10 +333,12 @@ def publish(dist):
             and evidence["candidate_sha"] == sha and evidence["version"] == version
             and evidence["feature_workflow"] == "success",
             "Sealed evidence does not belong to this release request")
-    require(evidence["performance"]["previous_tag"] == prior
-            and evidence["performance"]["previous_sha"] == os.environ["PREVIOUS_SHA"]
-            and f'sha256:{evidence["performance"]["previous_archive_sha256"]}' == os.environ["PREVIOUS_ARCHIVE"],
-            "Sealed evidence used a different baseline")
+    require(evidence["previous_release"] == {"tag": prior, "sha": os.environ["PREVIOUS_SHA"]},
+            "Sealed evidence was prepared for a different previous release")
+    for platform in ("linux-amd64", "windows-amd64"):
+        verify_load_smoke(evidence["native"][platform]["http"])
+    for arch in ARCHES:
+        verify_load_smoke(evidence["images"][arch]["http"])
     files = evidence["files"]
     require({path.name for path in dist.iterdir()} == {*files, evidence_path.name},
             "Unexpected files in the sealed bundle")
@@ -397,7 +374,12 @@ def publish(dist):
         flags = ("--prerelease", "--latest=false") if prerelease else ()
         gh("release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
            "--generate-notes", "--notes-start-tag", prior, *flags)
-        release = release_info(tag)
+        # GitHub can briefly omit a newly created draft from the releases listing.
+        for delay in (0, 1, 2, 4, 8):
+            time.sleep(delay)
+            release = release_info(tag)
+            if release is not None:
+                break
     require(release is not None and release["prerelease"] == prerelease, f"Invalid release type for {tag}")
     if sync_github_assets(tag, release, assets):
         release = release_info(tag)

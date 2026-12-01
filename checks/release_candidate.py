@@ -1,10 +1,12 @@
 """Exercise the HTTP contract of a packaged Japka binary or container image."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from hashlib import file_digest, sha256
 from http.client import HTTPConnection, HTTPException
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -94,7 +96,33 @@ def bundled_checks(port, homepage, checks):
     expect_response(checks, "bundled_homepage", "/", response, 200, body=homepage)
 
 
-def configured_checks(port, stop_backend, checks):
+def load_smoke(port, proxy_body):
+    clients, requests = 4, 64
+    results = {"clients": clients}
+
+    def measure(path, body):
+        start = time.perf_counter()
+        status, actual = request(port, path)
+        if status != 200:
+            raise AssertionError(f"Load smoke GET {path} returned {status}")
+        assert_bytes(actual, body, path)
+        return (time.perf_counter() - start) * 1000
+
+    with ThreadPoolExecutor(max_workers=clients) as pool:
+        for route, path, body in (("static", "/", MOUNTED_BODY), ("proxy", PROXY_TARGET, proxy_body)):
+            start = time.perf_counter()
+            futures = [pool.submit(measure, path, body) for _ in range(requests)]
+            durations = sorted(future.result() for future in futures)
+            elapsed = time.perf_counter() - start
+            results[route] = {
+                "validated_requests": len(durations),
+                "requests_per_second": requests / elapsed,
+                "p95_ms": durations[math.ceil(0.95 * requests) - 1],
+            }
+    return results
+
+
+def configured_checks(port, stop_backend, checks, *, measure_load):
     response = wait_for(lambda: request(port, "/"), "mounted site HTTP response")
     expect_response(checks, "mounted_site", "/", response, 200, body=MOUNTED_BODY)
     expected = release_backend.BODY_PREFIX + PROXY_TARGET.encode("ascii") + b"\n"
@@ -102,6 +130,8 @@ def configured_checks(port, stop_backend, checks):
         checks, "forwarded_path_and_query", PROXY_TARGET, request(port, PROXY_TARGET),
         200, body=expected,
     )
+    if measure_load:
+        checks["load_smoke"] = load_smoke(port, expected)
     stop_backend()
     expect_response(
         checks, "stopped_backend", PROXY_TARGET, request(port, PROXY_TARGET),
@@ -214,7 +244,7 @@ def check_archive(archive, destination, work, version, homepage, checks):
         site, config = write_fixture(work, f"{HOST}:{backend_port}")
         env.update(DOCUMENT_ROOT=str(site), JAPKA_CONFIG=str(config))
         with native_process([binary], listener_pattern, cwd=root, env=env) as port:
-            configured_checks(port, stop_backend, checks)
+            configured_checks(port, stop_backend, checks, measure_load=sys.platform in ("linux", "win32"))
 
 
 class ContainerRuntime:
@@ -351,7 +381,8 @@ def check_image(image, runtime_name, work, version, homepage, checks):
                 *runtime.bind(config.parent, "/release-config"),
                 "--env", f"JAPKA_CONFIG=/release-config/{config.name}",
             ) as port:
-                configured_checks(port, lambda: runtime.run("stop", backend), checks)
+                configured_checks(port, lambda: runtime.run("stop", backend), checks,
+                                  measure_load=runtime_name == "docker")
     checks["runtime_cleanup"] = True
 
 

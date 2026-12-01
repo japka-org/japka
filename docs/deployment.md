@@ -140,36 +140,34 @@ Verify the page with `curl.exe --fail http://127.0.0.1:8080/` from another termi
 
 ## Verify a release candidate
 
-Run **Japka release candidate** from the repository’s default branch. Pass the full SHA of the selected branch revision as `candidate_sha`. The workflow requires it to match the dispatch commit, so a branch update between selecting the SHA and dispatching the run causes preflight to fail. Both dry-run modes accept SemVer prerelease versions such as `X.Y.Z-rc.1`.
+All release checks run on GitHub-hosted runners. After committing the new Cargo version and lockfile to the default branch, start the release with one command.
+
+```sh
+gh workflow run release-candidate.yml --ref main -f mode=release
+```
+
+The workflow pins the commit selected at dispatch. To require a specific revision, also pass `-f candidate_sha="$(git rev-parse HEAD)"`. Choose `mode=verify` to rehearse the full flow through artifact verification.
 
 | Mode | Result |
 | --- | --- |
-| `package-only` | Hosted dry run. Builds and tests all three native archives and both Linux images. Saves the checksummed payloads and evidence. Requires only GitHub-hosted runners. |
-| `verify` | Full dry run. Adds the existing feature workflow, the Apple container HTTP check, and the timed Mac comparison. Saves the full evidence and performance reports. |
-| `release` | Explicit publication request. Runs the full gate on this dispatch, then publishes a stable release or GitHub prerelease according to the Cargo version. |
+| `package-only` | Builds the three native archives and two Linux images, runs their end-to-end checks, and saves the verified payloads and evidence. |
+| `verify` | Also runs the Rust and live feature suite. Saves the verified bundle for inspection. |
+| `release` | Runs the same checks as `verify`, then publishes the verified bundle as a stable release or GitHub prerelease according to the Cargo version. |
 
-For a hosted dry run from a checkout of the current default branch:
+The jobs test the extracted archives and the exported OCI images by digest. Each checks the bundled homepage, a mounted site, the path and query received by the backend, and continued static service when the backend goes down and proxy requests return HTTP 502. Hosted macOS and Linux also test native file transfers, reload and HTTP/3. Windows tests TransmitFile and HTTP/3.
 
-```sh
-candidate=$(git rev-parse HEAD)
-gh workflow run release-candidate.yml --ref main \
-  -f candidate_sha="$candidate" -f mode=package-only
-```
+The Linux and Windows native jobs and both Linux Docker jobs run the same load sanity check against the packaged server. Four clients issue 64 static and 64 proxy requests per target. Every response must return HTTP 200 and match the expected body within the request timeout. The report records throughput and p95 latency for each route. These timings are advisory. For controlled release-to-release benchmarking on Apple Silicon, use `perf/release_candidate.py` separately.
 
-The full gate requires a dedicated Apple Silicon GitHub Actions runner with the `japka-release-performance` label, Apple `container` running under the runner account, and stable Rust, Python 3.13+, GitHub CLI, and the native build prerequisites on its PATH. Make the runner available through a runner group that only allows trusted workflows, including this workflow on the default branch. Reserve the Mac for the run so that both releases use the same host and load client under comparable conditions. Until a runner is available, `verify` and `release` will wait for one. The hosted dry run remains available without a Mac runner or registry credentials, including while a full run is waiting for the Mac.
-
-Full verification calls the existing feature workflow on the candidate SHA, including its Rust and live feature checks. The gate tests the archives after extraction and the exported OCI images by digest through a temporary Docker registry on each Linux runner. Each run checks the bundled homepage, a configured site, the path and query received by the backend, and the HTTP 502 and surviving static site after the backend stops. Packaged macOS and Linux binaries also exercise native file transfer, reload and HTTP/3. The Windows archive exercises TransmitFile and HTTP/3. The Mac compares the candidate with the previous published GitHub archive and the corresponding Docker Hub image. It runs three alternating pairs per environment using the existing load suite. HTTP or benchmark failures block release. The reports include throughput and tail-latency changes for review, with numerical limits left unset.
-
-Find `rc-RUN_ID-verified` under the run’s **Artifacts**. Its `release-evidence.json` records the commit, payload checksums, tested image digests, and acceptance results. Full runs also include the raw Mac reports and their summary. The attempt-specific build artifacts are available for troubleshooting. To run the same HTTP checks with local artifacts:
+Find `rc-RUN_ID-verified` under the run’s **Artifacts**. Its `release-evidence.json` records the commit, archive checksums, image digests, and each target’s HTTP results, including `checks.load_smoke` on the four load-tested targets. The same harness accepts a local package.
 
 ```sh
-python3 checks/release_candidate.py --archive /path/to/japka-VERSION-macos-arm64.tar.gz --version VERSION
-python3 checks/release_candidate.py --image LOCAL_IMAGE --version VERSION --runtime apple
+python3 checks/release_candidate.py --archive /path/to/japka-VERSION-linux-amd64.tar.gz --version VERSION
+python3 checks/release_candidate.py --image LOCAL_IMAGE --version VERSION --runtime docker
 ```
 
 Set the version in Cargo and update the lockfile before dispatching `release`. The workflow creates the corresponding `v` tag at the checked commit if it is absent and rejects a tag at a different commit.
 
 - **Prerelease.** A Cargo version such as `X.Y.Z-rc.1` publishes a public GitHub prerelease with the tested archives, checksums, and reports. The workflow stages the assets on a draft before publishing it. The GitHub, GHCR, and Docker Hub `latest` aliases keep pointing to the stable release. The verified OCI archives stay in the workflow artifact. Use the default `publish_crate=false`. This path needs only the GitHub Actions token for publication.
-- **Stable release.** Use `X.Y.Z` newer than the latest stable release. The job stages the GitHub assets, publishes the version pins to GHCR and Docker Hub, publishes the GitHub release, and then promotes both registry `latest` tags. Docker Hub publication needs the configured credentials. The previous image and publication target use the configured Docker Hub namespace, which defaults to `japka`. Set `publish_crate=true` and configure the crates.io token to also publish the verified crate.
+- **Stable release.** Use `X.Y.Z` newer than the latest stable release. The job stages the GitHub assets, publishes the version pins to GHCR and Docker Hub, publishes the GitHub release, and then promotes both registry `latest` tags. Docker Hub publication needs the configured credentials. The publication target uses the configured Docker Hub namespace, which defaults to `japka`. Set `publish_crate=true` and configure the crates.io token to also publish the verified crate.
 
 If a build, test, or evidence job fails before the bundle is sealed, use **Re-run all jobs** after resolving any transient failure. This produces all intermediate artifacts in one attempt. If **publish** fails, use **Re-run failed jobs** on the original release request while its verified artifact remains available. The publish job reuses that bundle, checks any existing assets and registry version pins, and continues from the completed writes. A conflict in an existing version or asset requires investigation before retrying. Keep the verified bundle until publication has completed.

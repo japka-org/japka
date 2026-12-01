@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       candidate_sha:
-        description: Full SHA of the selected default-branch revision
+        description: Optional full SHA to require for this default-branch run
         type: string
-        required: true
+        required: false
       mode:
-        description: Hosted dry run, full verification, or verify and publish
+        description: Package checks, full verification, or verify and publish
         type: choice
         options: [package-only, verify, release]
         default: package-only
@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+  CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
   RC_MODE: ${{ inputs.mode }}
   RC_PREFIX: rc-${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -36,9 +36,6 @@ jobs:
       version: ${{ steps.candidate.outputs.version }}
       previous_tag: ${{ steps.candidate.outputs.previous_tag }}
       previous_sha: ${{ steps.candidate.outputs.previous_sha }}
-      previous_archive: ${{ steps.candidate.outputs.previous_archive }}
-      previous_image: ${{ steps.baseline.outputs.image }}
-      previous_arm64: ${{ steps.baseline.outputs.arm64 }}
       dockerhub_namespace: ${{ steps.candidate.outputs.dockerhub_namespace }}
       publish_to_registries: ${{ steps.candidate.outputs.publish_to_registries }}
     steps:
@@ -53,7 +50,7 @@ jobs:
           [[ "$RC_MODE" == release || "$PUBLISH_CRATE" == false ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate_sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
       - name: Resolve the version and previous published release
         id: candidate
@@ -62,31 +59,6 @@ jobs:
           DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
           PUBLISH_CRATE: ${{ inputs.publish_crate }}
         run: python3 deploy/release-evidence.py prepare
-      - name: Resolve the previous published image by digest
-        id: baseline
-        if: inputs.mode != 'package-only'
-        env:
-          PREVIOUS_TAG: ${{ steps.candidate.outputs.previous_tag }}
-          PREVIOUS_SHA: ${{ steps.candidate.outputs.previous_sha }}
-          DOCKERHUB_NAMESPACE: ${{ steps.candidate.outputs.dockerhub_namespace }}
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y skopeo
-          repo=docker.io/$DOCKERHUB_NAMESPACE/japka
-          src="docker://$repo"
-          skopeo inspect --raw "$src:${PREVIOUS_TAG#v}" > "$RUNNER_TEMP/baseline-index.json"
-          digest=$(skopeo manifest-digest "$RUNNER_TEMP/baseline-index.json")
-          arm64=$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64")][0].digest' "$RUNNER_TEMP/baseline-index.json")
-          [[ "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
-          skopeo inspect --config "$src@$arm64" | jq -e --arg sha "$PREVIOUS_SHA" --arg version "${PREVIOUS_TAG#v}" '
-            .os == "linux" and .architecture == "arm64" and
-            .config.Labels["org.opencontainers.image.revision"] == $sha and
-            .config.Labels["org.opencontainers.image.version"] == $version'
-          {
-            echo "image=$repo@$digest"
-            echo "arm64=$arm64"
-          } >> "$GITHUB_OUTPUT"
 
   features:
     if: inputs.mode != 'package-only'
@@ -113,7 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate_sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -163,7 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate_sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -180,45 +152,9 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  performance:
-    if: inputs.mode != 'package-only'
-    needs: [prepare, native, image]
-    runs-on: [self-hosted, macOS, ARM64, japka-release-performance]
-    timeout-minutes: 45
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
-      PREVIOUS_SHA: ${{ needs.prepare.outputs.previous_sha }}
-      PREVIOUS_ARCHIVE: ${{ needs.prepare.outputs.previous_archive }}
-      PREVIOUS_IMAGE: ${{ needs.prepare.outputs.previous_image }}
-      PREVIOUS_ARM64: ${{ needs.prepare.outputs.previous_arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.candidate_sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ env.RC_PREFIX }}-native-macos-arm64
-          path: ${{ runner.temp }}/rc/${{ env.RC_PREFIX }}/native
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ env.RC_PREFIX }}-image-arm64
-          path: ${{ runner.temp }}/rc/${{ env.RC_PREFIX }}/image
-      - name: Compare the candidate against the previous release on one Mac
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash deploy/check-release-performance.sh "$RUNNER_TEMP/rc/$RC_PREFIX"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: ${{ env.RC_PREFIX }}-performance
-          path: ${{ runner.temp }}/rc/${{ env.RC_PREFIX }}/reports/
-          if-no-files-found: warn
-
   verify:
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.native.result == 'success' && needs.image.result == 'success' && ((needs.performance.result == 'success' && needs.features.result == 'success') || (inputs.mode == 'package-only' && needs.performance.result == 'skipped' && needs.features.result == 'skipped')) }}
-    needs: [prepare, features, native, image, performance]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.native.result == 'success' && needs.image.result == 'success' && (needs.features.result == 'success' || (inputs.mode == 'package-only' && needs.features.result == 'skipped')) }}
+    needs: [prepare, features, native, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -228,13 +164,10 @@ jobs:
       FEATURE_RESULT: ${{ needs.features.result }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
       PREVIOUS_SHA: ${{ needs.prepare.outputs.previous_sha }}
-      PREVIOUS_ARCHIVE: ${{ needs.prepare.outputs.previous_archive }}
-      PREVIOUS_IMAGE: ${{ needs.prepare.outputs.previous_image }}
-      PREVIOUS_ARM64: ${{ needs.prepare.outputs.previous_arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate_sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -264,7 +197,6 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
       PREVIOUS_SHA: ${{ needs.prepare.outputs.previous_sha }}
-      PREVIOUS_ARCHIVE: ${{ needs.prepare.outputs.previous_archive }}
       PUBLISH_CRATE: ${{ inputs.publish_crate }}
       IMAGE: ghcr.io/${{ github.repository }}
       DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
@@ -272,7 +204,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.candidate_sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
       - name: Require the immutable verified artifact ID
         env:

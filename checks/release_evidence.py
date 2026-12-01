@@ -111,6 +111,11 @@ class ReleaseEvidenceTest(unittest.TestCase):
             "version": f"japka {VERSION}",
             "bundled_homepage": {"status": 200, "body_sha256": self.homepage_digest},
             "mounted_site": {"status": 200},
+            "load_smoke": {
+                "clients": 4,
+                **{route: {"validated_requests": 64, "requests_per_second": 850, "p95_ms": 4.3}
+                   for route in ("static", "proxy")},
+            },
             "forwarded_path_and_query": {"status": 200},
             "stopped_backend": {"status": 502},
             "static_after_backend_stop": {"status": 200},
@@ -189,6 +194,19 @@ class ReleaseEvidenceTest(unittest.TestCase):
                 expected[sidecar] = sha256(checksum)
         self.assertEqual(evidence["files"], expected)
 
+    def test_rejects_incomplete_load_on_each_hosted_target(self):
+        for target in ("native-linux-amd64", "native-windows-amd64", "image-amd64", "image-arm64"):
+            with self.subTest(target=target):
+                path = self.source / f"{PREFIX}-{target}" / "http.json"
+                original = path.read_bytes()
+                report = json.loads(original)
+                report["checks"]["load_smoke"]["proxy"]["validated_requests"] -= 1
+                write_json(path, report)
+                with self.assertRaisesRegex(ValueError, "Incomplete proxy load smoke"):
+                    self.seal()
+                self.destination.rename(self.destination.with_name(target))
+                path.write_bytes(original)
+
     def test_rejects_windows_report_for_a_different_archive(self):
         path = self.payloads[WINDOWS_NAME].parent / "http.json"
         report = json.loads(path.read_bytes())
@@ -215,10 +233,7 @@ class ReleaseEvidenceTest(unittest.TestCase):
     def test_prerelease_preflight_allows_release_and_rejects_crate_publish(self):
         Path("Cargo.toml").write_text('[package]\nversion = "0.4.6-rc.1"\n')
         output = Path("workflow-output")
-        previous_digest = "sha256:" + "c" * 64
-        latest = {"tag_name": "v0.4.5", "assets": [
-            {"name": "japka-0.4.5-macos-arm64.tar.gz", "digest": previous_digest},
-        ]}
+        latest = {"tag_name": "v0.4.5"}
         with patch.object(SEALER, "api", return_value=latest), \
                 patch.object(SEALER, "tag_sha", side_effect=lambda tag: "b" * 40 if tag == "v0.4.5" else None), \
                 patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
@@ -246,12 +261,13 @@ class ReleaseEvidenceTest(unittest.TestCase):
                 dest.with_name(f"{dest.name}.sha256").write_text(f"{sha256(data)}  {dest.name}\n")
         images = {arch: write_oci(self.destination / f"linux-{arch}.oci.tar", arch, version)
                   for arch in SEALER.ARCHES}
-        archive_sha = "c" * 64
+        for image in images.values():
+            image["http"] = self.http_report()
         evidence = {
             "mode": "release", "run_id": "101", "candidate_sha": CANDIDATE,
             "version": version, "feature_workflow": "success", "images": images,
-            "performance": {"previous_tag": prior, "previous_sha": "b" * 40,
-                            "previous_archive_sha256": archive_sha},
+            "native": {platform: {"http": self.http_report()} for platform in SEALER.NATIVE},
+            "previous_release": {"tag": prior, "sha": "b" * 40},
             "files": {path.name: sha256(path.read_bytes()) for path in self.destination.iterdir()},
         }
         write_json(self.destination / "release-evidence.json", evidence)
@@ -259,7 +275,15 @@ class ReleaseEvidenceTest(unittest.TestCase):
         tags = {prior: "b" * 40}
         release = None
         fail_edit = True
+        hide_new_draft = True
         commands = []
+
+        def lookup_release(_tag):
+            nonlocal hide_new_draft
+            if release and hide_new_draft:
+                hide_new_draft = False
+                return None
+            return release
 
         def github(*args):
             nonlocal release, fail_edit
@@ -289,12 +313,13 @@ class ReleaseEvidenceTest(unittest.TestCase):
 
         environment = {
             "RC_MODE": "release", "VERSION": version, "PREVIOUS_TAG": prior,
-            "PREVIOUS_SHA": tags[prior], "PREVIOUS_ARCHIVE": f"sha256:{archive_sha}",
+            "PREVIOUS_SHA": tags[prior],
             "GITHUB_REPOSITORY": "test/japka",
         }
         with (patch.dict(os.environ, environment),
               patch.object(SEALER, "tag_sha", side_effect=tags.get),
-              patch.object(SEALER, "release_info", side_effect=lambda _: release),
+              patch.object(SEALER, "release_info", side_effect=lookup_release),
+              patch.object(SEALER.time, "sleep"),
               patch.object(SEALER, "api", return_value={"tag_name": prior}),
               patch.object(SEALER, "gh", side_effect=github),
               patch.object(SEALER.subprocess, "run") as registry):

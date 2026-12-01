@@ -21,7 +21,7 @@ github_token=${GH_TOKEN:-${GITHUB_TOKEN:?Set GH_TOKEN or GITHUB_TOKEN}}
 : "${DOCKERHUB_USERNAME:?Set the Docker Hub login}"
 : "${DOCKERHUB_NAMESPACE:?Set the Docker Hub destination namespace}"
 : "${DOCKERHUB_TOKEN:?Set the Docker Hub token}"
-publish_crate_requested=${PUBLISH_CRATE:-false}
+publish_crate_requested=${PUBLISH_CRATE:-true}
 [[ $publish_crate_requested == true || $publish_crate_requested == false ]] ||
   die "PUBLISH_CRATE must be true or false"
 if [[ $phase == publish && $publish_crate_requested == true ]]; then
@@ -30,7 +30,11 @@ fi
 
 stable_version='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 sha256='^sha256:[0-9a-f]{64}$'
-[[ $RELEASE_TAG =~ ^v${stable_version}$ ]] || die "Expected a stable vX.Y.Z release tag"
+prerelease_suffix='-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*'
+[[ $RELEASE_TAG =~ ^v${stable_version}(${prerelease_suffix})?$ ]] || die "Invalid release tag"
+if [[ $phase == promote && $RELEASE_TAG == *-* ]]; then
+  die "Only stable releases can promote latest"
+fi
 [[ $CANDIDATE_SHA =~ ^[0-9a-f]{40}$ ]] || die "Invalid candidate commit SHA"
 [[ $IMAGE =~ ^ghcr\.io/[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$ ]] ||
   die "Expected IMAGE to be a lowercase GHCR repository without a tag"
@@ -383,7 +387,9 @@ if [[ $phase == publish ]]; then
   # immediately before its copy and verify it afterwards.
   for repo in "$ghcr" "$docker_hub"; do
     check_version_tag "$repo" > /dev/null
-    latest_action "$repo" > /dev/null
+    if [[ $RELEASE_TAG != *-* ]]; then
+      latest_action "$repo" > /dev/null
+    fi
   done
   if [[ $publish_crate_requested == true ]]; then
     crate_status > /dev/null

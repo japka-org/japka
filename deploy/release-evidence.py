@@ -66,8 +66,6 @@ def stable(tag):
 
 def publication_is_prerelease(tag, previous):
     if PRERELEASE.fullmatch(tag):
-        require(os.environ.get("PUBLISH_CRATE") != "true",
-                "crates.io publication is available only for stable releases")
         return True
     require(stable(tag) > stable(previous), f"Release tag {tag} must be newer than {previous}")
     return False
@@ -119,14 +117,12 @@ def prepare():
     stable(previous)
     previous_sha = tag_sha(previous)
     require(previous_sha is not None, f"No Git commit for previous release {previous}")
-    publish_to_registries = False
     if os.environ["RC_MODE"] == "release":
-        publish_to_registries = not publication_is_prerelease(tag, previous)
+        publication_is_prerelease(tag, previous)
         require(tag_sha(tag) in (None, sha), f"Existing tag {tag} points to a different commit")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print(f"version={version}\nprevious_tag={previous}\nprevious_sha={previous_sha}", file=output)
         print(f"dockerhub_namespace={namespace}", file=output)
-        print(f"publish_to_registries={str(publish_to_registries).lower()}", file=output)
 
 
 def image_descriptor(archive):
@@ -322,10 +318,9 @@ def publish(dist):
     prior = os.environ["PREVIOUS_TAG"]
     require(os.environ["RC_MODE"] == "release", "Publication requires an explicit release request")
     prerelease = publication_is_prerelease(tag, prior)
-    if not prerelease:
-        for setting in ("DOCKERHUB_USERNAME", "DOCKERHUB_NAMESPACE", "DOCKERHUB_TOKEN"):
-            require(os.environ.get(setting), f"Publication requires {setting}")
-    if os.environ.get("PUBLISH_CRATE") == "true":
+    for setting in ("DOCKERHUB_USERNAME", "DOCKERHUB_NAMESPACE", "DOCKERHUB_TOKEN"):
+        require(os.environ.get(setting), f"Publication requires {setting}")
+    if os.environ.get("PUBLISH_CRATE", "true") == "true":
         require(os.environ.get("CARGO_REGISTRY_TOKEN"), "Crates.io publication requires CARGO_REGISTRY_TOKEN")
     evidence_path = dist / "release-evidence.json"
     evidence = read_json(evidence_path)
@@ -384,8 +379,9 @@ def publish(dist):
     if sync_github_assets(tag, release, assets):
         release = release_info(tag)
         require(not sync_github_assets(tag, release, assets), "GitHub did not retain all uploaded assets")
+    subprocess.run(["bash", "deploy/publish-registries.sh", "publish", dist], env=env, check=True)
+    require(tag_sha(tag) == sha, f"Tag {tag} moved during publication")
     if prerelease:
-        require(tag_sha(tag) == sha, f"Tag {tag} moved during publication")
         if release["draft"]:
             gh("release", "edit", tag, "--repo", repo, "--verify-tag", "--draft=false", "--prerelease", "--latest=false")
             release = release_info(tag)
@@ -393,8 +389,6 @@ def publish(dist):
                 f"GitHub prerelease {tag} is not public at the verified commit")
         require(api("releases/latest")["tag_name"] == latest, "Latest stable release changed during publication")
         return
-    subprocess.run(["bash", "deploy/publish-registries.sh", "publish", dist], env=env, check=True)
-    require(tag_sha(tag) == sha, f"Tag {tag} moved during publication")
     if release["draft"]:
         require(api("releases/latest")["tag_name"] == prior, "Latest release changed during publication")
         gh("release", "edit", tag, "--repo", repo, "--verify-tag", "--draft=false", "--latest")

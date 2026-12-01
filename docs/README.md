@@ -37,4 +37,4 @@ See the throughput and p95 latency for static files and proxied responses on nat
 
 ## Release Japka
 
-Prepare a version, run the hosted checks, and publish native archives, container images and the optional crate. [Maintainer release guide](releases.md)
+Prepare a version, run the hosted checks, and publish native archives, container images and the Cargo crate. [Maintainer release guide](releases.md)

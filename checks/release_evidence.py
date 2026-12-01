@@ -230,7 +230,7 @@ class ReleaseEvidenceTest(unittest.TestCase):
             self.seal()
         self.assertFalse((self.destination / "release-evidence.json").exists())
 
-    def test_prerelease_preflight_allows_release_and_rejects_crate_publish(self):
+    def test_prerelease_preflight_accepts_all_modes(self):
         Path("Cargo.toml").write_text('[package]\nversion = "0.4.6-rc.1"\n')
         output = Path("workflow-output")
         latest = {"tag_name": "v0.4.5"}
@@ -241,16 +241,18 @@ class ReleaseEvidenceTest(unittest.TestCase):
                 with self.subTest(mode=mode), patch.dict(os.environ, {"RC_MODE": mode}):
                     SEALER.prepare()
                     self.assertIn("version=0.4.6-rc.1", output.read_text())
-                    self.assertIn("publish_to_registries=false", output.read_text())
                     output.unlink()
-            with patch.dict(os.environ, {"RC_MODE": "release", "PUBLISH_CRATE": "true"}):
-                with self.assertRaisesRegex(ValueError, "crates.io.*stable"):
-                    SEALER.prepare()
         self.assertFalse(output.exists())
 
 
-    def test_publishes_a_prerelease_from_sealed_assets_without_moving_latest(self):
-        version, prior = "0.4.6-rc.1", "v0.4.5"
+    def test_publishes_prerelease_version_pins_and_preserves_latest(self):
+        self.check_publication("0.4.6-rc.1", prerelease=True)
+
+    def test_publishes_stable_version_pins_and_promotes_latest(self):
+        self.check_publication("0.4.6", prerelease=False)
+
+    def check_publication(self, version, *, prerelease):
+        prior = "v0.4.5"
         tag = f"v{version}"
         self.destination.mkdir()
         for name, payload in self.payloads.items():
@@ -293,9 +295,9 @@ class ReleaseEvidenceTest(unittest.TestCase):
                 tags[tag] = CANDIDATE
             elif args[:2] == ("release", "create"):
                 self.assertIn("--draft", args)
-                self.assertIn("--prerelease", args)
-                self.assertIn("--latest=false", args)
-                release = {"draft": True, "prerelease": True, "assets": []}
+                self.assertEqual("--prerelease" in args, prerelease)
+                self.assertEqual("--latest=false" in args, prerelease)
+                release = {"draft": True, "prerelease": prerelease, "assets": []}
             elif args[:2] == ("release", "upload"):
                 self.assertTrue(release["draft"])
                 for path in map(Path, args[5:]):
@@ -303,7 +305,9 @@ class ReleaseEvidenceTest(unittest.TestCase):
                                                   size=path.stat().st_size,
                                                   digest=f"sha256:{sha256(path.read_bytes())}"))
             elif args[:2] == ("release", "edit"):
-                self.assertEqual(args[-3:], ("--draft=false", "--prerelease", "--latest=false"))
+                self.assertIn("--draft=false", args)
+                self.assertEqual("--latest" in args, not prerelease)
+                self.assertEqual("--latest=false" in args, prerelease)
                 if fail_edit:
                     fail_edit = False
                     raise OSError("simulated GitHub interruption")
@@ -315,14 +319,22 @@ class ReleaseEvidenceTest(unittest.TestCase):
             "RC_MODE": "release", "VERSION": version, "PREVIOUS_TAG": prior,
             "PREVIOUS_SHA": tags[prior],
             "GITHUB_REPOSITORY": "test/japka",
+            "DOCKERHUB_USERNAME": "fixture", "DOCKERHUB_NAMESPACE": "fixture",
+            "DOCKERHUB_TOKEN": "fixture", "CARGO_REGISTRY_TOKEN": "fixture",
         }
         with (patch.dict(os.environ, environment),
               patch.object(SEALER, "tag_sha", side_effect=tags.get),
               patch.object(SEALER, "release_info", side_effect=lookup_release),
               patch.object(SEALER.time, "sleep"),
-              patch.object(SEALER, "api", return_value={"tag_name": prior}),
+              patch.object(SEALER, "api", side_effect=lambda _: {
+                  "tag_name": tag if release and not release["draft"] and not prerelease else prior
+              }),
               patch.object(SEALER, "gh", side_effect=github),
               patch.object(SEALER.subprocess, "run") as registry):
+            with patch.dict(os.environ, {"CARGO_REGISTRY_TOKEN": ""}), self.assertRaisesRegex(
+                    ValueError, "CARGO_REGISTRY_TOKEN"):
+                SEALER.publish(self.destination)
+            registry.assert_not_called()
             with self.assertRaisesRegex(OSError, "simulated GitHub interruption"):
                 SEALER.publish(self.destination)
             self.assertTrue(release["draft"])
@@ -340,7 +352,12 @@ class ReleaseEvidenceTest(unittest.TestCase):
             commands.clear()
             SEALER.publish(self.destination)
             self.assertEqual(commands, [])
-            registry.assert_not_called()
+            expected_phases = ["publish", "publish", "publish"] if prerelease else [
+                "publish", "publish", "promote", "publish", "promote",
+            ]
+            self.assertEqual([call.args[0][2] for call in registry.call_args_list], expected_phases)
+            for call in registry.call_args_list:
+                self.assertEqual(call.kwargs["env"]["RELEASE_TAG"], tag)
 
     def test_retry_uploads_only_missing_assets_and_reuses_a_public_release(self):
         self.seal()

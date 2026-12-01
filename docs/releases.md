@@ -14,6 +14,12 @@ Update the package version in `Cargo.toml`, refresh the `japka` entry in `Cargo.
 
 Image publication uses the GitHub Actions token for GHCR and the repository variable `DOCKERHUB_USERNAME` and secret `DOCKERHUB_TOKEN` for Docker Hub. The optional `DOCKERHUB_NAMESPACE` variable defaults to `japka`. To publish to crates.io, configure the repository secret `CARGO_REGISTRY_TOKEN` with permission to publish `japka`.
 
+## Write security release notes
+
+Coordinate disclosure privately while preparing the fix. When the fixed packages are available, publish a short security note with the release. Name the affected feature or configuration, explain the impact in operator terms, and give the fixed version and any rollout action, such as a restart. Include an affected version range only after verifying it. Link the public advisory or CVE when available.
+
+Keep implementation details in the relevant operator guide and omit payloads and reproduction steps from the release notes. The [0.4.6 release notes](https://github.com/japka-org/japka/releases/tag/v0.4.6) show how to describe two fixes and a restart condition in one paragraph.
+
 ## Start the workflow
 
 To publish a stable release or prerelease to GitHub Releases, GHCR, Docker Hub and crates.io, run this from the checkout.

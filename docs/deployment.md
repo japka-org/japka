@@ -146,7 +146,7 @@ Run **Japka release candidate** from the repository’s default branch. Pass the
 | --- | --- |
 | `package-only` | Hosted dry run. Builds and tests all three native archives and both Linux images. Saves the checksummed payloads and evidence. Requires only GitHub-hosted runners. |
 | `verify` | Full dry run. Adds the existing feature workflow, the Apple container HTTP check, and the timed Mac comparison. Saves the full evidence and performance reports. |
-| `release` | Explicit publication request. Runs the full gate on this dispatch, then publishes the checked payloads. Set `publish_crate=true` to also publish the checked crate to crates.io. |
+| `release` | Explicit publication request. Runs the full gate on this dispatch, then publishes a stable release or GitHub prerelease according to the Cargo version. |
 
 For a hosted dry run from a checkout of the current default branch:
 
@@ -167,6 +167,9 @@ python3 checks/release_candidate.py --archive /path/to/japka-VERSION-macos-arm64
 python3 checks/release_candidate.py --image LOCAL_IMAGE --version VERSION --runtime apple
 ```
 
-The publication mode is for stable releases, so the GitHub release and both registries can promote one stable version to `latest`. Prerelease candidates can run the full gate and retain their archives, OCI images, and reports as workflow artifacts. For public release, advance the Cargo version and lockfile beyond the latest stable release using `X.Y.Z` in Cargo and `vX.Y.Z` as the Git tag. The workflow creates the tag at the checked commit if it is absent and rejects a tag at a different commit. Publication requires the configured Docker Hub credentials. The previous image and publication target both use the configured Docker Hub namespace, which defaults to `japka`. Publication uses the GitHub Actions token for the GitHub release and GHCR. The crates.io token is required only when `publish_crate` is selected. The job stages the GitHub assets, publishes the registry version pins, publishes the GitHub release, and then promotes the two registry `latest` tags.
+Set the version in Cargo and update the lockfile before dispatching `release`. The workflow creates the corresponding `v` tag at the checked commit if it is absent and rejects a tag at a different commit.
+
+- **Prerelease.** A Cargo version such as `X.Y.Z-rc.1` publishes a public GitHub prerelease with the tested archives, checksums, and reports. The workflow stages the assets on a draft before publishing it. The GitHub, GHCR, and Docker Hub `latest` aliases keep pointing to the stable release. The verified OCI archives stay in the workflow artifact. Use the default `publish_crate=false`. This path needs only the GitHub Actions token for publication.
+- **Stable release.** Use `X.Y.Z` newer than the latest stable release. The job stages the GitHub assets, publishes the version pins to GHCR and Docker Hub, publishes the GitHub release, and then promotes both registry `latest` tags. Docker Hub publication needs the configured credentials. The previous image and publication target use the configured Docker Hub namespace, which defaults to `japka`. Set `publish_crate=true` and configure the crates.io token to also publish the verified crate.
 
 If a build, test, or evidence job fails before the bundle is sealed, use **Re-run all jobs** after resolving any transient failure. This produces all intermediate artifacts in one attempt. If **publish** fails, use **Re-run failed jobs** on the original release request while its verified artifact remains available. The publish job reuses that bundle, checks any existing assets and registry version pins, and continues from the completed writes. A conflict in an existing version or asset requires investigation before retrying. Keep the verified bundle until publication has completed.

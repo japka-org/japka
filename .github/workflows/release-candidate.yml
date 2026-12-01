@@ -12,7 +12,7 @@ on:
         options: [package-only, verify, release]
         default: package-only
       publish_crate:
-        description: Also publish the verified crate to crates.io in release mode
+        description: Also publish the verified crate to crates.io for a stable release
         type: boolean
         default: false
 
@@ -40,6 +40,7 @@ jobs:
       previous_image: ${{ steps.baseline.outputs.image }}
       previous_arm64: ${{ steps.baseline.outputs.arm64 }}
       dockerhub_namespace: ${{ steps.candidate.outputs.dockerhub_namespace }}
+      publish_to_registries: ${{ steps.candidate.outputs.publish_to_registries }}
     steps:
       - name: Require the immutable default-branch dispatch SHA
         env:
@@ -59,6 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          PUBLISH_CRATE: ${{ inputs.publish_crate }}
         run: python3 deploy/release-evidence.py prepare
       - name: Resolve the previous published image by digest
         id: baseline
@@ -280,12 +282,14 @@ jobs:
         with:
           artifact-ids: ${{ needs.verify.outputs.artifact_id }}
           path: ${{ runner.temp }}/verified
-      - name: Validate the sealed evidence and publish the exact payloads
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ inputs.publish_crate && secrets.CARGO_REGISTRY_TOKEN || '' }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
+      - name: Install registry publishing tools for stable releases
+        if: needs.prepare.outputs.publish_to_registries == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y skopeo
-          python3 deploy/release-evidence.py publish "$RUNNER_TEMP/verified"
+      - name: Validate the sealed evidence and publish the exact payloads
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ needs.prepare.outputs.publish_to_registries == 'true' && inputs.publish_crate && secrets.CARGO_REGISTRY_TOKEN || '' }}
+          DOCKERHUB_TOKEN: ${{ needs.prepare.outputs.publish_to_registries == 'true' && secrets.DOCKERHUB_TOKEN || '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/release-evidence.py publish "$RUNNER_TEMP/verified"

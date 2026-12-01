@@ -42,7 +42,7 @@ def add_tar_file(archive, name, data):
     archive.addfile(member, io.BytesIO(data))
 
 
-def write_oci(path, arch):
+def write_oci(path, arch, version=VERSION):
     manifest_type = "application/vnd.oci.image.manifest.v1+json"
     with tarfile.open(path, "w:") as archive:
         def blob(media_type, data):
@@ -56,7 +56,7 @@ def write_oci(path, arch):
             "architecture": arch,
             "config": {"Labels": {
                 "org.opencontainers.image.revision": CANDIDATE,
-                "org.opencontainers.image.version": VERSION,
+                "org.opencontainers.image.version": version,
             }},
             "rootfs": {"type": "layers", "diff_ids": []},
         })
@@ -212,7 +212,7 @@ class ReleaseEvidenceTest(unittest.TestCase):
             self.seal()
         self.assertFalse((self.destination / "release-evidence.json").exists())
 
-    def test_prerelease_can_verify_but_cannot_publish(self):
+    def test_prerelease_preflight_allows_release_and_rejects_crate_publish(self):
         Path("Cargo.toml").write_text('[package]\nversion = "0.4.6-rc.1"\n')
         output = Path("workflow-output")
         previous_digest = "sha256:" + "c" * 64
@@ -220,17 +220,102 @@ class ReleaseEvidenceTest(unittest.TestCase):
             {"name": "japka-0.4.5-macos-arm64.tar.gz", "digest": previous_digest},
         ]}
         with patch.object(SEALER, "api", return_value=latest), \
-                patch.object(SEALER, "tag_sha", return_value="b" * 40), \
+                patch.object(SEALER, "tag_sha", side_effect=lambda tag: "b" * 40 if tag == "v0.4.5" else None), \
                 patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
-            for mode in ("package-only", "verify"):
+            for mode in ("package-only", "verify", "release"):
                 with self.subTest(mode=mode), patch.dict(os.environ, {"RC_MODE": mode}):
                     SEALER.prepare()
                     self.assertIn("version=0.4.6-rc.1", output.read_text())
+                    self.assertIn("publish_to_registries=false", output.read_text())
                     output.unlink()
-            with patch.dict(os.environ, {"RC_MODE": "release"}):
-                with self.assertRaisesRegex(ValueError, "stable versions only"):
+            with patch.dict(os.environ, {"RC_MODE": "release", "PUBLISH_CRATE": "true"}):
+                with self.assertRaisesRegex(ValueError, "crates.io.*stable"):
                     SEALER.prepare()
         self.assertFalse(output.exists())
+
+
+    def test_publishes_a_prerelease_from_sealed_assets_without_moving_latest(self):
+        version, prior = "0.4.6-rc.1", "v0.4.5"
+        tag = f"v{version}"
+        self.destination.mkdir()
+        for name, payload in self.payloads.items():
+            if not name.endswith(".oci.tar"):
+                dest = self.destination / name.replace(VERSION, version)
+                data = payload.read_bytes()
+                dest.write_bytes(data)
+                dest.with_name(f"{dest.name}.sha256").write_text(f"{sha256(data)}  {dest.name}\n")
+        images = {arch: write_oci(self.destination / f"linux-{arch}.oci.tar", arch, version)
+                  for arch in SEALER.ARCHES}
+        archive_sha = "c" * 64
+        evidence = {
+            "mode": "release", "run_id": "101", "candidate_sha": CANDIDATE,
+            "version": version, "feature_workflow": "success", "images": images,
+            "performance": {"previous_tag": prior, "previous_sha": "b" * 40,
+                            "previous_archive_sha256": archive_sha},
+            "files": {path.name: sha256(path.read_bytes()) for path in self.destination.iterdir()},
+        }
+        write_json(self.destination / "release-evidence.json", evidence)
+
+        tags = {prior: "b" * 40}
+        release = None
+        fail_edit = True
+        commands = []
+
+        def github(*args):
+            nonlocal release, fail_edit
+            commands.append(args)
+            if args[:3] == ("api", "--method", "POST"):
+                self.assertEqual(args[-4:], ("-f", f"ref=refs/tags/{tag}", "-f", f"sha={CANDIDATE}"))
+                tags[tag] = CANDIDATE
+            elif args[:2] == ("release", "create"):
+                self.assertIn("--draft", args)
+                self.assertIn("--prerelease", args)
+                self.assertIn("--latest=false", args)
+                release = {"draft": True, "prerelease": True, "assets": []}
+            elif args[:2] == ("release", "upload"):
+                self.assertTrue(release["draft"])
+                for path in map(Path, args[5:]):
+                    release["assets"].append(dict(name=path.name, state="uploaded",
+                                                  size=path.stat().st_size,
+                                                  digest=f"sha256:{sha256(path.read_bytes())}"))
+            elif args[:2] == ("release", "edit"):
+                self.assertEqual(args[-3:], ("--draft=false", "--prerelease", "--latest=false"))
+                if fail_edit:
+                    fail_edit = False
+                    raise OSError("simulated GitHub interruption")
+                release["draft"] = False
+            else:
+                self.fail(f"Unexpected GitHub command: {args}")
+
+        environment = {
+            "RC_MODE": "release", "VERSION": version, "PREVIOUS_TAG": prior,
+            "PREVIOUS_SHA": tags[prior], "PREVIOUS_ARCHIVE": f"sha256:{archive_sha}",
+            "GITHUB_REPOSITORY": "test/japka",
+        }
+        with (patch.dict(os.environ, environment),
+              patch.object(SEALER, "tag_sha", side_effect=tags.get),
+              patch.object(SEALER, "release_info", side_effect=lambda _: release),
+              patch.object(SEALER, "api", return_value={"tag_name": prior}),
+              patch.object(SEALER, "gh", side_effect=github),
+              patch.object(SEALER.subprocess, "run") as registry):
+            with self.assertRaisesRegex(OSError, "simulated GitHub interruption"):
+                SEALER.publish(self.destination)
+            self.assertTrue(release["draft"])
+            self.assertEqual({item["name"] for item in release["assets"]},
+                             {"release-evidence.json", *[name for name in evidence["files"]
+                                                        if not name.endswith(".oci.tar")]})
+            self.assertEqual(tags, {prior: "b" * 40, tag: CANDIDATE})
+            self.assertEqual([cmd[:2] for cmd in commands],
+                             [("api", "--method"), ("release", "create"),
+                              ("release", "upload"), ("release", "edit")])
+            commands.clear()
+            SEALER.publish(self.destination)
+            self.assertFalse(release["draft"])
+            self.assertEqual([cmd[:2] for cmd in commands], [("release", "edit")])
+            commands.clear()
+            SEALER.publish(self.destination)
+            self.assertEqual(commands, [])
+            registry.assert_not_called()
 
     def test_retry_uploads_only_missing_assets_and_reuses_a_public_release(self):
         self.seal()

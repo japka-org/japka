@@ -34,3 +34,7 @@ For specialized deployments, see [access policies](policy.md), [static file deli
 ## Performance
 
 See the throughput and p95 latency for static files and proxied responses on native macOS and in Apple containers. Run the same workloads with the end-to-end suite. [Benchmark results](performance.md#native-macos-and-apple-containers) · [Run the suite](performance.md#run-the-end-to-end-suite)
+
+## Release Japka
+
+Prepare a version, run the hosted checks, and publish native archives, container images and the optional crate. [Maintainer release guide](releases.md)

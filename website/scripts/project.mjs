@@ -64,6 +64,11 @@ export const guides = [
     "Benchmarks",
     "Explore throughput, p95 latency, and the setup for reproducing each workload.",
   ],
+  [
+    "releases",
+    "Release Japka",
+    "Verify a candidate and publish its native archives, container images and Cargo crate.",
+  ],
 ];
 
 export function guidePath(name) {

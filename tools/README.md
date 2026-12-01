@@ -19,6 +19,19 @@ gortex query callers '<symbol ID>'
 
 Use the reported source locations to check ambiguous calls before removing code. For example, `short_request` imports the HTTP dispatcher from [plain.rs](../src/plain.rs). Gortex 0.64.11 also matched the similarly named connection queue method during review.
 
+## Security researchers
+
+Install the role templates in Herdr Core, then run either researcher from the Japka checkout. The Astra role uses Codex in read-only mode. The Neon role uses Antigravity (`agy`) in plan mode. Both follow the [repository audit skill](../.agents/skills/security-audit/SKILL.md).
+
+```sh
+mkdir -p ~/.config/herdr-core/templates
+cp tools/herdr/*security-researcher.md ~/.config/herdr-core/templates/
+hc run --bg --name audit-astra --cwd "$PWD" security-researcher "Review the current revision and report source evidence."
+hc run --bg --name audit-neon --cwd "$PWD" neon-security-researcher "Review the current revision and report source evidence."
+```
+
+Use `hc wait audit-astra` and `hc wait audit-neon` to follow the reviews. Collect the reports with `hc read audit-astra --lines 120` and `hc read audit-neon --lines 120`. Compare the independent results against the same Git revision before recording findings.
+
 ## HTTP request paths
 
 The plaintext listener reads the first bytes to distinguish HTTP/1 from prior-knowledge HTTP/2. The HTTPS listener uses TLS protocol negotiation. An eligible single-certificate configuration also opens a UDP listener for HTTP/3.

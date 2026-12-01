@@ -1,0 +1,291 @@
+name: Japka release candidate
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Full SHA of the selected default-branch revision
+        type: string
+        required: true
+      mode:
+        description: Hosted dry run, full verification, or verify and publish
+        type: choice
+        options: [package-only, verify, release]
+        default: package-only
+      publish_crate:
+        description: Also publish the verified crate to crates.io in release mode
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: japka-release-candidate-${{ inputs.mode == 'package-only' && 'hosted' || 'full' }}
+  cancel-in-progress: false
+
+env:
+  CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+  RC_MODE: ${{ inputs.mode }}
+  RC_PREFIX: rc-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+      previous_tag: ${{ steps.candidate.outputs.previous_tag }}
+      previous_sha: ${{ steps.candidate.outputs.previous_sha }}
+      previous_archive: ${{ steps.candidate.outputs.previous_archive }}
+      previous_image: ${{ steps.baseline.outputs.image }}
+      previous_arm64: ${{ steps.baseline.outputs.arm64 }}
+      dockerhub_namespace: ${{ steps.candidate.outputs.dockerhub_namespace }}
+    steps:
+      - name: Require the immutable default-branch dispatch SHA
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PUBLISH_CRATE: ${{ inputs.publish_crate }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
+          [[ "$RC_MODE" == release || "$PUBLISH_CRATE" == false ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+      - name: Resolve the version and previous published release
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+        run: python3 deploy/release-evidence.py prepare
+      - name: Resolve the previous published image by digest
+        id: baseline
+        if: inputs.mode != 'package-only'
+        env:
+          PREVIOUS_TAG: ${{ steps.candidate.outputs.previous_tag }}
+          PREVIOUS_SHA: ${{ steps.candidate.outputs.previous_sha }}
+          DOCKERHUB_NAMESPACE: ${{ steps.candidate.outputs.dockerhub_namespace }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          repo=docker.io/$DOCKERHUB_NAMESPACE/japka
+          src="docker://$repo"
+          skopeo inspect --raw "$src:${PREVIOUS_TAG#v}" > "$RUNNER_TEMP/baseline-index.json"
+          digest=$(skopeo manifest-digest "$RUNNER_TEMP/baseline-index.json")
+          arm64=$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64")][0].digest' "$RUNNER_TEMP/baseline-index.json")
+          [[ "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
+          skopeo inspect --config "$src@$arm64" | jq -e --arg sha "$PREVIOUS_SHA" --arg version "${PREVIOUS_TAG#v}" '
+            .os == "linux" and .architecture == "arm64" and
+            .config.Labels["org.opencontainers.image.revision"] == $sha and
+            .config.Labels["org.opencontainers.image.version"] == $version'
+          {
+            echo "image=$repo@$digest"
+            echo "arm64=$arm64"
+          } >> "$GITHUB_OUTPUT"
+
+  features:
+    if: inputs.mode != 'package-only'
+    needs: prepare
+    uses: ./.github/workflows/features.yml
+
+  native:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-15
+          - platform: linux-amd64
+            runner: ubuntu-24.04
+          - platform: windows-amd64
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install HTTP/3 build dependencies on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake clang libclang-dev
+      - name: Configure HTTP/3 build tools on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
+          }
+          "LIBCLANG_PATH=$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_ENV
+      - name: Select OpenSSL on macOS
+        if: runner.os == 'macOS'
+        run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - name: Build and check the extracted archive
+        shell: bash
+        run: bash deploy/check-release-archive.sh "$PLATFORM" "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.RC_PREFIX }}-native-${{ matrix.platform }}
+          path: release-dist/*
+          if-no-files-found: error
+
+  image:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Build one OCI archive and exercise that digest through Docker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          bash deploy/check-release-image.sh "$ARCH" "$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.RC_PREFIX }}-image-${{ matrix.arch }}
+          path: release-dist/*
+          compression-level: 0
+          if-no-files-found: error
+
+  performance:
+    if: inputs.mode != 'package-only'
+    needs: [prepare, native, image]
+    runs-on: [self-hosted, macOS, ARM64, japka-release-performance]
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+      PREVIOUS_SHA: ${{ needs.prepare.outputs.previous_sha }}
+      PREVIOUS_ARCHIVE: ${{ needs.prepare.outputs.previous_archive }}
+      PREVIOUS_IMAGE: ${{ needs.prepare.outputs.previous_image }}
+      PREVIOUS_ARM64: ${{ needs.prepare.outputs.previous_arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.RC_PREFIX }}-native-macos-arm64
+          path: ${{ runner.temp }}/rc/${{ env.RC_PREFIX }}/native
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.RC_PREFIX }}-image-arm64
+          path: ${{ runner.temp }}/rc/${{ env.RC_PREFIX }}/image
+      - name: Compare the candidate against the previous release on one Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash deploy/check-release-performance.sh "$RUNNER_TEMP/rc/$RC_PREFIX"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ env.RC_PREFIX }}-performance
+          path: ${{ runner.temp }}/rc/${{ env.RC_PREFIX }}/reports/
+          if-no-files-found: warn
+
+  verify:
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.native.result == 'success' && needs.image.result == 'success' && ((needs.performance.result == 'success' && needs.features.result == 'success') || (inputs.mode == 'package-only' && needs.performance.result == 'skipped' && needs.features.result == 'skipped')) }}
+    needs: [prepare, features, native, image, performance]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact_id: ${{ steps.sealed.outputs.artifact-id }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      FEATURE_RESULT: ${{ needs.features.result }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+      PREVIOUS_SHA: ${{ needs.prepare.outputs.previous_sha }}
+      PREVIOUS_ARCHIVE: ${{ needs.prepare.outputs.previous_archive }}
+      PREVIOUS_IMAGE: ${{ needs.prepare.outputs.previous_image }}
+      PREVIOUS_ARM64: ${{ needs.prepare.outputs.previous_arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ env.RC_PREFIX }}-*
+          path: ${{ runner.temp }}/tested
+      - name: Bind evidence to the exact tested payloads
+        run: |
+          python3 checks/release_evidence.py
+          python3 deploy/release-evidence.py seal "$RUNNER_TEMP/tested" "$RUNNER_TEMP/verified"
+      - uses: actions/upload-artifact@v7
+        id: sealed
+        with:
+          name: rc-${{ github.run_id }}-verified
+          path: ${{ runner.temp }}/verified/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    if: inputs.mode == 'release'
+    needs: [prepare, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+      PREVIOUS_SHA: ${{ needs.prepare.outputs.previous_sha }}
+      PREVIOUS_ARCHIVE: ${{ needs.prepare.outputs.previous_archive }}
+      PUBLISH_CRATE: ${{ inputs.publish_crate }}
+      IMAGE: ghcr.io/${{ github.repository }}
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+      DOCKERHUB_NAMESPACE: ${{ needs.prepare.outputs.dockerhub_namespace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+      - name: Require the immutable verified artifact ID
+        env:
+          VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact_id }}
+        run: '[[ "$VERIFIED_ARTIFACT" =~ ^[0-9]+$ ]]'
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          path: ${{ runner.temp }}/verified
+      - name: Validate the sealed evidence and publish the exact payloads
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ inputs.publish_crate && secrets.CARGO_REGISTRY_TOKEN || '' }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          python3 deploy/release-evidence.py publish "$RUNNER_TEMP/verified"

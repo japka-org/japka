@@ -1,0 +1,3 @@
+# Release checks compare the homepage byte-for-byte across runners.
+/public/index.html text eol=lf
+/deploy/*.sh text eol=lf

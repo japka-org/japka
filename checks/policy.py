@@ -210,12 +210,16 @@ def pending_key_limit_checks(root, backend):
                 assert status == 200
                 status, headers, second = request(port, path)
                 assert status == 200
-                assert ("age" in headers) == (mode == "0"), (mode, headers)
-                assert (first == second) == (mode == "0")
-                assert backend.RequestHandlerClass.calls[path] == (1 if mode == "0" else 2)
+                assert "age" not in headers and first != second, (mode, headers)
+                assert backend.RequestHandlerClass.calls[path] == 2
             finally:
                 release.set()
             assert all(item.result()[0] == 200 for item in pending)
+            status, _, fresh = request(port, path)
+            assert status == 200
+            status, headers, hit = request(port, path)
+            assert status == 200 and "age" in headers and hit == fresh
+            assert backend.RequestHandlerClass.calls[path] == 3
     backend.held_gets = {}
 
 

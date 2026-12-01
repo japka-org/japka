@@ -291,7 +291,7 @@ impl Policies {
         if let Some(response) = state.hit(&key) {
             return Lookup::Hit(response);
         }
-        let full = cache.coalesce && state.flights.len() >= MAX_FILLS;
+        let full = state.flights.len() >= MAX_FILLS;
         let key = match state.flights.entry(Arc::new(key)) {
             MapEntry::Occupied(mut slot) => {
                 if let Some(sender) = &slot.get().done {
